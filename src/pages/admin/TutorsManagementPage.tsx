@@ -44,7 +44,19 @@ export const TutorsManagementPage: React.FC = () => {
 
   const showToast = (text: string, type: 'success' | 'error' = 'success') => {
     setToastMessage({ text, type });
-    setTimeout(() => setToastMessage(null), 4000);
+    setTimeout(() => setToastMessage(null), 5000);
+  };
+
+  const syncAccountsWithFeedback = async (successText: string) => {
+    const syncRes = await store.syncAccountsToCloud();
+    if (syncRes.ok) {
+      showToast(successText, 'success');
+    } else {
+      showToast(
+        `${successText} Namun sinkronisasi cloud gagal (${syncRes.error}) — akun baru hanya tersimpan di perangkat ini.`,
+        'error'
+      );
+    }
   };
 
   // Filtered tutors
@@ -59,7 +71,7 @@ export const TutorsManagementPage: React.FC = () => {
     return matchesSearch && matchesStatus;
   });
 
-  const handleCreateTutor = (e: React.FormEvent) => {
+  const handleCreateTutor = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
 
@@ -86,7 +98,7 @@ export const TutorsManagementPage: React.FC = () => {
       setEmail('');
       setPhone('');
       setPassword('Syafa123!');
-      showToast(res.message, 'success');
+      await syncAccountsWithFeedback(res.message);
     } else {
       setFormError(res.message);
     }
@@ -100,7 +112,7 @@ export const TutorsManagementPage: React.FC = () => {
     setIsEditOpen(true);
   };
 
-  const handleUpdateTutor = (e: React.FormEvent) => {
+  const handleUpdateTutor = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTutor) return;
 
@@ -116,15 +128,19 @@ export const TutorsManagementPage: React.FC = () => {
 
     if (res.success) {
       setIsEditOpen(false);
-      showToast(res.message, 'success');
+      await syncAccountsWithFeedback(res.message);
     } else {
       setFormError(res.message);
     }
   };
 
-  const handleToggleActive = (tutor: Profile) => {
+  const handleToggleActive = async (tutor: Profile) => {
     const res = store.toggleTutorActive(tutor.id);
-    showToast(res.message, res.success ? 'success' : 'error');
+    if (res.success) {
+      await syncAccountsWithFeedback(res.message);
+    } else {
+      showToast(res.message, 'error');
+    }
   };
 
   const handleOpenReset = (tutor: Profile) => {
@@ -134,7 +150,7 @@ export const TutorsManagementPage: React.FC = () => {
     setIsResetPasswordOpen(true);
   };
 
-  const handleSaveResetPassword = (e: React.FormEvent) => {
+  const handleSaveResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTutor) return;
 
@@ -146,7 +162,7 @@ export const TutorsManagementPage: React.FC = () => {
     const res = store.resetTutorPassword(selectedTutor.id, newPassword);
     if (res.success) {
       setIsResetPasswordOpen(false);
-      showToast(res.message, 'success');
+      await syncAccountsWithFeedback(res.message);
     } else {
       setFormError(res.message);
     }
@@ -197,6 +213,28 @@ export const TutorsManagementPage: React.FC = () => {
           Tambah Tutor Baru
         </Button>
       </div>
+
+      {/* Cloud Sync Warning Banner */}
+      {(store.syncStatus === 'error' || store.syncStatus === 'offline') && (
+        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-bold block">Sinkronisasi Cloud Tidak Aktif</span>
+              <span>
+                Perubahan akun mentor hanya tersimpan di perangkat ini ({store.syncError || 'Supabase offline'}). Pastikan URL/Key Supabase aktif dan skrip <code className="font-mono">supabase/setup_sync.sql</code> sudah dijalankan.
+              </span>
+            </div>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void store.syncFromSupabase()}
+          >
+            Coba Sinkronkan
+          </Button>
+        </div>
+      )}
 
       {/* Search & Filter Bar */}
       <Card className="p-4">

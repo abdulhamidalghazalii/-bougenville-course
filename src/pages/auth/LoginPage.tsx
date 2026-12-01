@@ -37,7 +37,7 @@ export const LoginPage: React.FC = () => {
   const [adminPassword, setAdminPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
@@ -48,6 +48,8 @@ export const LoginPage: React.FC = () => {
 
     setIsLoading(true);
 
+    // Pastikan daftar akun terbaru dari Supabase sudah ditarik sebelum verifikasi login
+    const synced = await store.syncFromSupabase();
     const res = store.login(email, password);
 
     if (res.success && res.user) {
@@ -57,7 +59,11 @@ export const LoginPage: React.FC = () => {
         navigate('/tutor');
       }
     } else {
-      setError(res.message);
+      if (!synced && store.syncError) {
+        setError(`${res.message} (Sinkronisasi cloud gagal: ${store.syncError})`);
+      } else {
+        setError(res.message);
+      }
     }
 
     setIsLoading(false);

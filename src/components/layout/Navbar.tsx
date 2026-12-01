@@ -7,6 +7,9 @@ import {
   ShieldCheck,
   GraduationCap,
   KeyRound,
+  Cloud,
+  CloudOff,
+  RefreshCw,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { ChangePasswordModal } from '../auth/ChangePasswordModal';
@@ -52,8 +55,43 @@ export const Navbar: React.FC = () => {
             </div>
           </div>
 
-          {/* Right Action: Role Badge & Profile */}
-          <div className="flex items-center gap-3">
+          {/* Right Action: Sync Status, Role Badge & Profile */}
+          <div className="flex items-center gap-2 sm:gap-3">
+            {/* Cloud Sync Indicator */}
+            <button
+              type="button"
+              onClick={() => void store.syncFromSupabase()}
+              title={
+                store.syncStatus === 'error' || store.syncStatus === 'offline'
+                  ? `Sinkronisasi gagal: ${store.syncError || 'Offline'}. Klik untuk coba ulang.`
+                  : store.syncStatus === 'syncing'
+                  ? 'Menyinkronkan data dengan cloud...'
+                  : 'Data tersinkron dengan cloud. Klik untuk refresh.'
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                store.syncStatus === 'error' || store.syncStatus === 'offline'
+                  ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                  : store.syncStatus === 'syncing'
+                  ? 'bg-amber-50 border-amber-200 text-amber-700'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+              }`}
+            >
+              {store.syncStatus === 'error' || store.syncStatus === 'offline' ? (
+                <CloudOff className="w-3.5 h-3.5 shrink-0" />
+              ) : store.syncStatus === 'syncing' ? (
+                <RefreshCw className="w-3.5 h-3.5 shrink-0 animate-spin" />
+              ) : (
+                <Cloud className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="hidden sm:inline">
+                {store.syncStatus === 'error' || store.syncStatus === 'offline'
+                  ? 'Sync Gagal'
+                  : store.syncStatus === 'syncing'
+                  ? 'Sinkronisasi...'
+                  : 'Cloud Aktif'}
+              </span>
+            </button>
+
             {/* Current Role Badge */}
             <Badge
               variant={isAdmin ? 'purple' : 'blue'}

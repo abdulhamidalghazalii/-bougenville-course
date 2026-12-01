@@ -31,6 +31,19 @@ export interface UserAccount extends Profile {
   passwordHash: string; // Stored hash/credential for local authentication
 }
 
+export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error' | 'offline';
+
+const DEFAULT_ACCOUNT_IDS = new Set([
+  'usr-admin-default',
+  'usr-admin-alt',
+  'usr-tutor-default',
+  'usr-tutor-alt',
+]);
+
+function isOnlyDefaultAccounts(accounts: UserAccount[]): boolean {
+  return accounts.length > 0 && accounts.every((a) => DEFAULT_ACCOUNT_IDS.has(a.id));
+}
+
 const STORAGE_KEYS = {
   CURRENT_USER: 'syafa_prod_current_user',
   ACCOUNTS: 'syafa_prod_accounts',
@@ -59,31 +72,14 @@ function loadData<T>(key: string, defaultValue: T): T {
   }
 }
 
-async function syncToSupabase(key: string, data: any) {
-  if (!supabase || !isSupabaseConfigured || key === STORAGE_KEYS.CURRENT_USER) return;
-  try {
-    await supabase.from('syafa_store').upsert({
-      key,
-      data,
-      updated_at: new Date().toISOString(),
-    });
-  } catch (err) {
-    console.warn(`[Supabase Sync] Failed to sync ${key}:`, err);
-  }
-}
-
-function saveData<T>(key: string, data: T) {
-  try {
-    localStorage.setItem(key, JSON.stringify(data));
-  } catch (err) {
-    console.error(`Error saving ${key}:`, err);
-  }
-  syncToSupabase(key, data);
-}
-
 class AppStore {
   private listeners: Set<() => void> = new Set();
-  private isRemoteSyncing = false;
+  private inFlightSync: Promise<boolean> | null = null;
+  private lastSyncAttemptMs = 0;
+
+  syncStatus: SyncStatus = isSupabaseConfigured ? 'idle' : 'offline';
+  syncError: string | null = isSupabaseConfigured ? null : 'Konfigurasi Supabase belum diisi.';
+  lastSyncedAt: string | null = null;
 
   currentUser: Profile | null = null;
   accounts: UserAccount[] = [];
@@ -101,9 +97,62 @@ class AppStore {
     this.initialize();
     this.syncFromSupabase();
     this.setupRealtime();
+    this.setupLifecycleSync();
+  }
+
+  private async syncToSupabase(key: string, data: any): Promise<{ ok: boolean; error?: string }> {
+    if (key === STORAGE_KEYS.CURRENT_USER) return { ok: true };
+    if (!supabase || !isSupabaseConfigured) {
+      this.syncStatus = 'offline';
+      this.syncError = 'Konfigurasi Supabase belum diisi.';
+      this.notify();
+      return { ok: false, error: this.syncError };
+    }
+
+    try {
+      const { error } = await supabase.from('syafa_store').upsert(
+        {
+          key,
+          data,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'key' }
+      );
+
+      if (error) {
+        this.syncStatus = 'error';
+        this.syncError = error.message;
+        console.warn(`[Supabase Sync] Failed to sync ${key}:`, error.message);
+        this.notify();
+        return { ok: false, error: error.message };
+      }
+
+      this.syncStatus = 'synced';
+      this.syncError = null;
+      this.lastSyncedAt = new Date().toISOString();
+      this.notify();
+      return { ok: true };
+    } catch (err: any) {
+      const message = err?.message || 'Tidak dapat terhubung ke server Supabase.';
+      this.syncStatus = 'error';
+      this.syncError = message;
+      console.warn(`[Supabase Sync] Failed to sync ${key}:`, err);
+      this.notify();
+      return { ok: false, error: message };
+    }
+  }
+
+  private saveData<T>(key: string, data: T) {
+    try {
+      localStorage.setItem(key, JSON.stringify(data));
+    } catch (err) {
+      console.error(`Error saving ${key}:`, err);
+    }
+    void this.syncToSupabase(key, data);
   }
 
   initialize() {
+    const seedTimestamp = '2025-01-01T00:00:00.000Z';
     const defaultAccounts: UserAccount[] = [
       {
         id: 'usr-admin-default',
@@ -111,8 +160,8 @@ class AppStore {
         full_name: 'Bougenville Course',
         role: 'admin',
         is_active: true,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: seedTimestamp,
+        updated_at: seedTimestamp,
         passwordHash: btoa('admin123'),
       },
       {
@@ -121,8 +170,8 @@ class AppStore {
         full_name: 'Bougenville Course',
         role: 'admin',
         is_active: true,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: seedTimestamp,
+        updated_at: seedTimestamp,
         passwordHash: btoa('admin123'),
       },
       {
@@ -131,8 +180,8 @@ class AppStore {
         full_name: 'Tutor Bougenville Course',
         role: 'tutor',
         is_active: true,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: seedTimestamp,
+        updated_at: seedTimestamp,
         passwordHash: btoa('tutor123'),
       },
       {
@@ -141,8 +190,8 @@ class AppStore {
         full_name: 'Tutor Bougenville Course',
         role: 'tutor',
         is_active: true,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: seedTimestamp,
+        updated_at: seedTimestamp,
         passwordHash: btoa('tutor123'),
       },
     ];
@@ -184,14 +233,40 @@ class AppStore {
   // SUPABASE CLOUD SYNCHRONIZATION
   private handleRemoteUpdate(key: string, val: any) {
     if (val === undefined || val === null || key === STORAGE_KEYS.CURRENT_USER) return;
-    try {
-      localStorage.setItem(key, JSON.stringify(val));
-    } catch {
-      // ignore
-    }
 
     if (key === STORAGE_KEYS.ACCOUNTS && Array.isArray(val)) {
-      this.accounts = val;
+      // Preserve locally created accounts if remote only contains default seed accounts
+      if (isOnlyDefaultAccounts(val) && !isOnlyDefaultAccounts(this.accounts)) {
+        void this.syncToSupabase(STORAGE_KEYS.ACCOUNTS, this.accounts);
+        return;
+      }
+
+      // Merge any locally created non-default accounts that haven't reached remote yet
+      const remoteEmails = new Set(val.map((a: UserAccount) => a.email.toLowerCase()));
+      const localUnsynced = this.accounts.filter(
+        (a) => !DEFAULT_ACCOUNT_IDS.has(a.id) && !remoteEmails.has(a.email.toLowerCase())
+      );
+
+      const merged = localUnsynced.length > 0 ? [...localUnsynced, ...val] : val;
+      this.accounts = merged;
+      val = merged;
+
+      if (localUnsynced.length > 0) {
+        void this.syncToSupabase(STORAGE_KEYS.ACCOUNTS, merged);
+      }
+
+      if (this.currentUser) {
+        const updatedSelf = merged.find((a: UserAccount) => a.id === this.currentUser?.id);
+        if (updatedSelf) {
+          const { passwordHash, ...profile } = updatedSelf;
+          this.currentUser = profile;
+          try {
+            localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(profile));
+          } catch {
+            // ignore
+          }
+        }
+      }
     } else if (key === STORAGE_KEYS.STUDENTS && Array.isArray(val)) {
       this.students = val;
     } else if (key === STORAGE_KEYS.PARENTS && Array.isArray(val)) {
@@ -211,30 +286,77 @@ class AppStore {
     } else if (key === STORAGE_KEYS.AUDIT_LOGS && Array.isArray(val)) {
       this.auditLogs = val;
     }
+
+    try {
+      localStorage.setItem(key, JSON.stringify(val));
+    } catch {
+      // ignore
+    }
     this.notify();
   }
 
-  async syncFromSupabase() {
-    if (!supabase || !isSupabaseConfigured) return;
-    try {
-      this.isRemoteSyncing = true;
-      const { data, error } = await supabase.from('syafa_store').select('*');
-      if (error) {
-        return;
-      }
-      if (data && data.length > 0) {
-        data.forEach((row: { key: string; data: any }) => {
-          this.handleRemoteUpdate(row.key, row.data);
-        });
-      } else {
-        // Table exists but empty, push current seed data
-        this.pushAllToSupabase();
-      }
-    } catch (err) {
-      console.warn('[Supabase Sync] Sync error:', err);
-    } finally {
-      this.isRemoteSyncing = false;
+  async syncFromSupabase(): Promise<boolean> {
+    if (!supabase || !isSupabaseConfigured) {
+      this.syncStatus = 'offline';
+      this.syncError = 'Konfigurasi Supabase belum diisi.';
+      this.notify();
+      return false;
     }
+
+    if (this.inFlightSync) {
+      return this.inFlightSync;
+    }
+
+    this.lastSyncAttemptMs = Date.now();
+    this.syncStatus = 'syncing';
+    this.notify();
+
+    this.inFlightSync = (async () => {
+      try {
+        const { data, error } = await supabase.from('syafa_store').select('*');
+        if (error) {
+          this.syncStatus = 'error';
+          this.syncError = error.message;
+          console.warn('[Supabase Sync] Fetch error:', error.message);
+          this.notify();
+          return false;
+        }
+
+        if (data && data.length > 0) {
+          const remoteKeys = new Set(data.map((row: { key: string }) => row.key));
+          data.forEach((row: { key: string; data: any }) => {
+            this.handleRemoteUpdate(row.key, row.data);
+          });
+          // Ensure accounts key exists on remote if partial sync happened earlier
+          if (!remoteKeys.has(STORAGE_KEYS.ACCOUNTS)) {
+            await this.syncToSupabase(STORAGE_KEYS.ACCOUNTS, this.accounts);
+          }
+        } else {
+          // Table exists but empty, push current seed/local data
+          await this.pushAllToSupabase();
+        }
+
+        this.syncStatus = 'synced';
+        this.syncError = null;
+        this.lastSyncedAt = new Date().toISOString();
+        this.notify();
+        return true;
+      } catch (err: any) {
+        this.syncStatus = 'error';
+        this.syncError = err?.message || 'Tidak dapat terhubung ke server Supabase.';
+        console.warn('[Supabase Sync] Sync error:', err);
+        this.notify();
+        return false;
+      } finally {
+        this.inFlightSync = null;
+      }
+    })();
+
+    return this.inFlightSync;
+  }
+
+  async syncAccountsToCloud(): Promise<{ ok: boolean; error?: string }> {
+    return this.syncToSupabase(STORAGE_KEYS.ACCOUNTS, this.accounts);
   }
 
   async pushAllToSupabase() {
@@ -252,7 +374,7 @@ class AppStore {
       { key: STORAGE_KEYS.AUDIT_LOGS, data: this.auditLogs },
     ];
     for (const item of items) {
-      await syncToSupabase(item.key, item.data);
+      await this.syncToSupabase(item.key, item.data);
     }
   }
 
@@ -274,6 +396,20 @@ class AppStore {
         .subscribe();
     } catch (err) {
       console.warn('[Supabase Realtime] Setup error:', err);
+    }
+  }
+
+  private setupLifecycleSync() {
+    if (typeof window === 'undefined') return;
+    window.addEventListener('online', () => {
+      void this.syncFromSupabase();
+    });
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && Date.now() - this.lastSyncAttemptMs > 5000) {
+          void this.syncFromSupabase();
+        }
+      });
     }
   }
 
@@ -302,7 +438,7 @@ class AppStore {
     };
 
     this.accounts = [newAdmin, ...this.accounts];
-    saveData(STORAGE_KEYS.ACCOUNTS, this.accounts);
+    this.saveData(STORAGE_KEYS.ACCOUNTS, this.accounts);
     this.setCurrentUser(newAdmin);
     this.logAudit('REGISTER_FIRST_ADMIN', 'profile', newAdmin.id, { email: newAdmin.email });
     return { success: true, message: 'Akun Administrator utama berhasil dibuat.', user: newAdmin };
@@ -331,7 +467,7 @@ class AppStore {
     // Update last sign in
     account.last_sign_in_at = new Date().toISOString();
     this.accounts = this.accounts.map((a) => (a.id === account.id ? account : a));
-    saveData(STORAGE_KEYS.ACCOUNTS, this.accounts);
+    this.saveData(STORAGE_KEYS.ACCOUNTS, this.accounts);
 
     const { passwordHash, ...profile } = account;
     this.setCurrentUser(profile);
@@ -341,7 +477,7 @@ class AppStore {
 
   setCurrentUser(user: Profile | null) {
     this.currentUser = user;
-    saveData(STORAGE_KEYS.CURRENT_USER, user);
+    this.saveData(STORAGE_KEYS.CURRENT_USER, user);
     this.notify();
   }
 
@@ -362,7 +498,7 @@ class AppStore {
       created_at: new Date().toISOString(),
     };
     this.auditLogs = [entry, ...this.auditLogs];
-    saveData(STORAGE_KEYS.AUDIT_LOGS, this.auditLogs);
+    this.saveData(STORAGE_KEYS.AUDIT_LOGS, this.auditLogs);
     this.notify();
   }
 
@@ -396,7 +532,7 @@ class AppStore {
     };
 
     this.accounts = [newTutor, ...this.accounts];
-    saveData(STORAGE_KEYS.ACCOUNTS, this.accounts);
+    this.saveData(STORAGE_KEYS.ACCOUNTS, this.accounts);
     this.logAudit('CREATE_TUTOR_ACCOUNT', 'profile', newTutor.id, {
       email: cleanEmail,
       name: newTutor.full_name,
@@ -413,7 +549,7 @@ class AppStore {
     this.accounts = this.accounts.map((a) =>
       a.id === id ? { ...a, ...updates, updated_at: new Date().toISOString() } : a
     );
-    saveData(STORAGE_KEYS.ACCOUNTS, this.accounts);
+    this.saveData(STORAGE_KEYS.ACCOUNTS, this.accounts);
     this.logAudit('UPDATE_TUTOR_ACCOUNT', 'profile', id, updates);
     this.notify();
     return { success: true, message: 'Informasi akun tutor berhasil diperbarui.' };
@@ -433,7 +569,7 @@ class AppStore {
       return a;
     });
 
-    saveData(STORAGE_KEYS.ACCOUNTS, this.accounts);
+    this.saveData(STORAGE_KEYS.ACCOUNTS, this.accounts);
     this.logAudit(newState ? 'ACTIVATE_TUTOR_ACCOUNT' : 'DEACTIVATE_TUTOR_ACCOUNT', 'profile', id);
     this.notify();
     return {
@@ -455,7 +591,7 @@ class AppStore {
         ? { ...a, passwordHash: btoa(newPassword), updated_at: new Date().toISOString() }
         : a
     );
-    saveData(STORAGE_KEYS.ACCOUNTS, this.accounts);
+    this.saveData(STORAGE_KEYS.ACCOUNTS, this.accounts);
     this.logAudit('RESET_TUTOR_PASSWORD', 'profile', id, { email: tutor.email });
     this.notify();
     return {
@@ -487,7 +623,7 @@ class AppStore {
         ? { ...a, passwordHash: btoa(newPassword), updated_at: new Date().toISOString() }
         : a
     );
-    saveData(STORAGE_KEYS.ACCOUNTS, this.accounts);
+    this.saveData(STORAGE_KEYS.ACCOUNTS, this.accounts);
     this.logAudit('CHANGE_PASSWORD', 'profile', userId, { email: account.email, role: account.role });
     this.notify();
     return {
@@ -503,7 +639,7 @@ class AppStore {
 
   setCourseStamp(imageDataUrl: string | null): void {
     if (imageDataUrl) {
-      saveData(STORAGE_KEYS.COURSE_STAMP, imageDataUrl);
+      this.saveData(STORAGE_KEYS.COURSE_STAMP, imageDataUrl);
     } else {
       localStorage.removeItem(STORAGE_KEYS.COURSE_STAMP);
     }
@@ -522,7 +658,7 @@ class AppStore {
     if (!id) return;
     const key = `${STORAGE_KEYS.TUTOR_SIGNATURE_PREFIX}${id}`;
     if (imageDataUrl) {
-      saveData(key, imageDataUrl);
+      this.saveData(key, imageDataUrl);
     } else {
       localStorage.removeItem(key);
     }
@@ -596,8 +732,8 @@ class AppStore {
 
     this.parents = [newParent, ...this.parents];
     this.students = [newStudent, ...this.students];
-    saveData(STORAGE_KEYS.PARENTS, this.parents);
-    saveData(STORAGE_KEYS.STUDENTS, this.students);
+    this.saveData(STORAGE_KEYS.PARENTS, this.parents);
+    this.saveData(STORAGE_KEYS.STUDENTS, this.students);
     this.logAudit('CREATE_STUDENT', 'student', newStudentId, { name: data.full_name, code: studentCode });
     this.notify();
     return newStudent;
@@ -616,7 +752,7 @@ class AppStore {
     });
 
     if (found) {
-      saveData(STORAGE_KEYS.STUDENTS, this.students);
+      this.saveData(STORAGE_KEYS.STUDENTS, this.students);
       this.logAudit('UPDATE_STUDENT', 'student', id, updates);
       this.notify();
     }
@@ -656,7 +792,7 @@ class AppStore {
             }
           : p
       );
-      saveData(STORAGE_KEYS.PARENTS, this.parents);
+      this.saveData(STORAGE_KEYS.PARENTS, this.parents);
     }
 
     const updatedParent: Parent = {
@@ -699,7 +835,7 @@ class AppStore {
       return s;
     });
 
-    saveData(STORAGE_KEYS.STUDENTS, this.students);
+    this.saveData(STORAGE_KEYS.STUDENTS, this.students);
     this.logAudit('UPDATE_STUDENT', 'student', id, {
       name: data.full_name,
       parent: data.parent_name,
@@ -719,29 +855,29 @@ class AppStore {
 
     // Delete student
     this.students = this.students.filter((s) => s.id !== id);
-    saveData(STORAGE_KEYS.STUDENTS, this.students);
+    this.saveData(STORAGE_KEYS.STUDENTS, this.students);
 
     // Delete associated parent if no other students share the parent
     if (parentId) {
       const otherChild = this.students.some((s) => s.parent?.id === parentId || s.parent_link?.parent_id === parentId);
       if (!otherChild) {
         this.parents = this.parents.filter((p) => p.id !== parentId);
-        saveData(STORAGE_KEYS.PARENTS, this.parents);
+        this.saveData(STORAGE_KEYS.PARENTS, this.parents);
       }
     }
 
     // Delete related records (schedules, attendances, sessions, reports)
     this.schedules = this.schedules.filter((sch) => sch.student_id !== id);
-    saveData(STORAGE_KEYS.SCHEDULES, this.schedules);
+    this.saveData(STORAGE_KEYS.SCHEDULES, this.schedules);
 
     this.attendances = this.attendances.filter((att) => att.student_id !== id);
-    saveData(STORAGE_KEYS.ATTENDANCES, this.attendances);
+    this.saveData(STORAGE_KEYS.ATTENDANCES, this.attendances);
 
     this.sessions = this.sessions.filter((ses) => ses.student_id !== id);
-    saveData(STORAGE_KEYS.SESSIONS, this.sessions);
+    this.saveData(STORAGE_KEYS.SESSIONS, this.sessions);
 
     this.reports = this.reports.filter((rep) => rep.student_id !== id);
-    saveData(STORAGE_KEYS.REPORTS, this.reports);
+    this.saveData(STORAGE_KEYS.REPORTS, this.reports);
 
     this.logAudit('DELETE_STUDENT', 'student', id, { name: student.full_name, code: student.student_code });
     this.notify();
@@ -796,7 +932,7 @@ class AppStore {
     };
 
     this.schedules = [newSchedule, ...this.schedules];
-    saveData(STORAGE_KEYS.SCHEDULES, this.schedules);
+    this.saveData(STORAGE_KEYS.SCHEDULES, this.schedules);
     this.logAudit('CREATE_SCHEDULE', 'schedule', newSchedule.id, { student_id: data.student_id });
     this.notify();
     return newSchedule;
@@ -805,7 +941,7 @@ class AppStore {
   updateScheduleStatus(id: string, status: Schedule['status']): void {
     const currentTutorId = this.currentUser?.id;
     this.schedules = this.schedules.map((s) => (s.id === id && s.tutor_id === currentTutorId ? { ...s, status } : s));
-    saveData(STORAGE_KEYS.SCHEDULES, this.schedules);
+    this.saveData(STORAGE_KEYS.SCHEDULES, this.schedules);
     this.logAudit('UPDATE_SCHEDULE_STATUS', 'schedule', id, { status });
     this.notify();
   }
@@ -834,7 +970,7 @@ class AppStore {
     }
 
     this.attendances = [newAtt, ...this.attendances];
-    saveData(STORAGE_KEYS.ATTENDANCES, this.attendances);
+    this.saveData(STORAGE_KEYS.ATTENDANCES, this.attendances);
     this.logAudit('RECORD_ATTENDANCE', 'attendance', newAtt.id, { student_id: data.student_id, status: data.status });
     this.notify();
     return newAtt;
@@ -894,7 +1030,7 @@ class AppStore {
       this.sessions = this.sessions.map((s) => (s.id === sessionId ? saved : s));
     }
 
-    saveData(STORAGE_KEYS.SESSIONS, this.sessions);
+    this.saveData(STORAGE_KEYS.SESSIONS, this.sessions);
     this.logAudit(
       saved.status === 'finalized' ? 'FINALIZE_LEARNING_SESSION' : 'SAVE_DRAFT_SESSION',
       'learning_session',
@@ -930,7 +1066,7 @@ class AppStore {
     };
 
     this.reports = [newReport, ...this.reports];
-    saveData(STORAGE_KEYS.REPORTS, this.reports);
+    this.saveData(STORAGE_KEYS.REPORTS, this.reports);
     this.logAudit('CREATE_LEARNING_REPORT', 'learning_report', newReport.id, { student_id: report.student_id });
     this.notify();
     return newReport;
@@ -962,7 +1098,7 @@ class AppStore {
       return r;
     });
 
-    saveData(STORAGE_KEYS.REPORTS, this.reports);
+    this.saveData(STORAGE_KEYS.REPORTS, this.reports);
     this.logAudit('LOG_REPORT_DELIVERY', 'learning_report', report_id, { channel, status });
     this.notify();
   }
