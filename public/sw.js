@@ -1,5 +1,5 @@
 // Bougenville Course - Service Worker
-const CACHE_NAME = 'bougenville-course-v3';
+const CACHE_NAME = 'bougenville-course-v4';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -49,8 +49,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  const request = event.request.mode === 'navigate'
+    ? new Request(event.request, { cache: 'no-store' })
+    : event.request;
+
   event.respondWith(
-    fetch(event.request).catch(() => {
+    fetch(request).catch(() => {
       return caches.match(event.request).then((response) => {
         if (response) {
           return response;
