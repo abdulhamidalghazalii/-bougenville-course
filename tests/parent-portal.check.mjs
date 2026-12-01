@@ -49,14 +49,30 @@ try {
   });
   assert.ok(student.parent?.id, 'Student should have linked parent record');
 
-  // Create parent portal account
+  // Tutor must NOT be allowed to create parent portal account
+  const tutorAttemptRes = appStore.upsertParentAccount({
+    parent_id: student.parent.id,
+    email: 'bunda.sari@example.com',
+    password: 'password123',
+    full_name: 'Bunda Sari',
+  });
+  assert.equal(tutorAttemptRes.success, false, 'Tutor should NOT be able to create parent account');
+
+  // Admin creates parent portal account
+  appStore.logout();
+  const adminSetupLogin = appStore.login('admin@bougenvillecourse.id', 'admin123');
+  assert.equal(adminSetupLogin.success, true, 'Admin should login');
   const parentAccRes = appStore.upsertParentAccount({
     parent_id: student.parent.id,
     email: 'bunda.sari@example.com',
     password: 'password123',
     full_name: 'Bunda Sari',
   });
-  assert.equal(parentAccRes.success, true, 'Tutor should create parent account');
+  assert.equal(parentAccRes.success, true, 'Admin should create parent account');
+
+  // Tutor logs back in to set availability, schedule, sessions, reports
+  appStore.logout();
+  appStore.login('tutor@bougenvillecourse.id', 'tutor123');
 
   // Set tutor availability
   const slotRes = appStore.saveTutorAvailabilitySlot({

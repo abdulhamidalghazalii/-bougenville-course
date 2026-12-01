@@ -1101,7 +1101,7 @@ class AppStore {
     this.notify();
   }
 
-  // PARENT ACCOUNT MANAGEMENT (Tutor / Admin)
+  // PARENT ACCOUNT MANAGEMENT (Admin only)
   getAdminParentLinks(): Array<{
     parent: Parent;
     studentNames: string[];
@@ -1139,8 +1139,8 @@ class AppStore {
     phone?: string;
     is_active?: boolean;
   }): { success: boolean; message: string } {
-    if (this.currentUser?.role !== 'tutor' && this.currentUser?.role !== 'admin') {
-      return { success: false, message: 'Akses ditolak.' };
+    if (this.currentUser?.role !== 'admin') {
+      return { success: false, message: 'Akses ditolak: Hanya admin yang dapat membuat atau mengubah akun orang tua.' };
     }
 
     const cleanEmail = data.email.trim().toLowerCase();
@@ -1149,9 +1149,6 @@ class AppStore {
     }
 
     const parentRecord = this.parents.find((p) => p.id === data.parent_id);
-    if (this.currentUser.role === 'tutor' && parentRecord && parentRecord.tutor_id !== this.currentUser.id) {
-      return { success: false, message: 'Akses ditolak: Wali bukan bimbingan Anda.' };
-    }
 
     const existingForParent = this.accounts.find(
       (a) => a.role === 'parent' && a.linked_parent_id === data.parent_id
@@ -1234,8 +1231,8 @@ class AppStore {
   }
 
   toggleParentAccountActive(parentId: string): { success: boolean; message: string } {
-    if (this.currentUser?.role !== 'tutor' && this.currentUser?.role !== 'admin') {
-      return { success: false, message: 'Akses ditolak.' };
+    if (this.currentUser?.role !== 'admin') {
+      return { success: false, message: 'Akses ditolak: Hanya admin yang dapat mengubah status akun orang tua.' };
     }
     const existing = this.accounts.find((a) => a.role === 'parent' && a.linked_parent_id === parentId);
     if (!existing) {
