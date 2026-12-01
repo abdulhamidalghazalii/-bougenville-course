@@ -237,10 +237,6 @@ class AppStore {
       .map(({ passwordHash, ...profile }) => profile);
   }
 
-  hasAdminAccount(): boolean {
-    return this.accounts.some((a) => a.role === 'admin');
-  }
-
   subscribe(listener: () => void) {
     this.listeners.add(listener);
     return () => {
@@ -433,37 +429,6 @@ class AppStore {
         }
       });
     }
-  }
-
-  // AUTHENTICATION: REGISTER FIRST ADMIN
-  registerFirstAdmin(data: {
-    full_name: string;
-    email: string;
-    password: string;
-    phone?: string;
-  }): { success: boolean; message: string; user?: Profile } {
-    if (this.hasAdminAccount()) {
-      return { success: false, message: 'Akun Administrator utama sudah terdaftar di sistem.' };
-    }
-
-    const newAdmin: UserAccount = {
-      id: generateUUID(),
-      email: data.email.trim().toLowerCase(),
-      full_name: data.full_name.trim(),
-      role: 'admin',
-      phone: data.phone?.trim() || '',
-      is_active: true,
-      last_sign_in_at: new Date().toISOString(),
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      passwordHash: btoa(data.password), // Base64 encoding for local credential check
-    };
-
-    this.accounts = [newAdmin, ...this.accounts];
-    this.saveData(STORAGE_KEYS.ACCOUNTS, this.accounts);
-    this.setCurrentUser(newAdmin);
-    this.logAudit('REGISTER_FIRST_ADMIN', 'profile', newAdmin.id, { email: newAdmin.email });
-    return { success: true, message: 'Akun Administrator utama berhasil dibuat.', user: newAdmin };
   }
 
   // AUTHENTICATION: LOGIN
