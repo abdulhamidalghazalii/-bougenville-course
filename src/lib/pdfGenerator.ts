@@ -1,6 +1,13 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { Student, LearningSession, LearningIndicator, AssessmentLevel, ASSESSMENT_CONFIG } from '../types';
+import {
+  Student,
+  LearningSession,
+  LearningIndicator,
+  AssessmentLevel,
+  IndicatorCategory,
+  ASSESSMENT_CONFIG,
+} from '../types';
 
 export type PdfReportTheme = 'ceria_pastel' | 'prestasi_modern';
 
@@ -26,6 +33,265 @@ export interface MonthlyReportData {
   stampImageUrl?: string | null;
 }
 
+export interface CategorySummary {
+  category: IndicatorCategory;
+  title: string;
+  assessedCount: number;
+  totalCount: number;
+  averageScore: number;
+  dominantLevel: AssessmentLevel;
+  statusLabel: string;
+  description: string;
+}
+
+export interface IndicatorRowSummary {
+  index: number;
+  id: string;
+  name: string;
+  level: AssessmentLevel;
+  label: string;
+  evidence: string;
+}
+
+export interface ComputedReportSummary {
+  completedSessions: number;
+  totalDurationMinutes: number;
+  attendanceSummary: string;
+  categories: Record<IndicatorCategory, CategorySummary>;
+  rowsByCategory: Record<IndicatorCategory, IndicatorRowSummary[]>;
+}
+
+const FALLBACK_INDICATORS: Record<IndicatorCategory, string[]> = {
+  membaca: [
+    'Mengenal simbol huruf alfabet A-Z',
+    'Melafalkan bunyi vokal & konsonan (fonik)',
+    'Menggabungkan 2 suku kata terbuka',
+    'Membaca kata utuh sederhana',
+  ],
+  menulis: [
+    'Memegang alat tulis dengan nyaman (tripod grip)',
+    'Meniru dan menebalkan pola garis',
+    'Menulis bentuk huruf alfabet secara rapi',
+    'Menyalin kata pendek pada buku bergaris',
+  ],
+  berhitung: [
+    'Mengenal simbol angka 1-20',
+    'Menghitung kuantitas objek konkret',
+    'Membandingkan jumlah banyak vs sedikit',
+    'Penjumlahan sederhana dengan objek nyata',
+  ],
+};
+
+const CATEGORY_META: Record<IndicatorCategory, { title: string; fallbackDesc: string }> = {
+  membaca: {
+    title: 'A. Literasi Membaca',
+    fallbackDesc: 'Mengenal huruf, melafalkan bunyi fonik, serta merangkai suku kata menjadi kata bermakna.',
+  },
+  menulis: {
+    title: 'B. Motorik Menulis',
+    fallbackDesc: 'Kenyamanan posisi memegang pensil (tripod grip) dan kerapian menyalin bentuk huruf.',
+  },
+  berhitung: {
+    title: 'C. Logika Berhitung',
+    fallbackDesc: 'Memahami simbol bilangan, menghitung benda konkret, dan membandingkan kuantitas.',
+  },
+};
+
+function getAccessibleLabel(lvl: AssessmentLevel): string {
+  switch (lvl) {
+    case 'BSB':
+      return 'BSB (Sangat Baik)';
+    case 'BSH':
+      return 'BSH (Sesuai Harapan)';
+    case 'MB':
+      return 'MB (Mulai Berkembang)';
+    case 'BB':
+      return 'BB (Belum Berkembang)';
+    default:
+      return 'Belum Dinilai';
+  }
+}
+
+function scoreToLevel(avgScore: number): AssessmentLevel {
+  if (avgScore >= 3.5) return 'BSB';
+  if (avgScore >= 2.5) return 'BSH';
+  if (avgScore >= 1.5) return 'MB';
+  if (avgScore > 0) return 'BB';
+  return 'UNASSESSED';
+}
+
+export function computeReportSummary(
+  sessions: LearningSession[],
+  indicators: LearningIndicator[]
+): ComputedReportSummary {
+  // Sort newest first so latest session assessment wins
+  const sortedSessions = [...sessions].sort((a, b) => {
+    const da = new Date(a.session_date || a.created_at || 0).getTime();
+    const db = new Date(b.session_date || b.created_at || 0).getTime();
+    return db - da;
+  });
+
+  const completedSessions = sortedSessions.length;
+  const totalDurationMinutes = sortedSessions.reduce(
+    (sum, s) => sum + (Number(s.duration_minutes) || 60),
+    0
+  );
+
+  const getIndicatorAssessment = (indId: string): { level: AssessmentLevel; evidence: string } => {
+    for (const ses of sortedSessions) {
+      const match = ses.assessments?.find((a) => a.indicator_id === indId);
+      if (match && match.assessment_level !== 'UNASSESSED') {
+        return {
+          level: match.assessment_level,
+          evidence:
+            match.evidence_notes?.trim() ||
+            'Menunjukkan partisipasi aktif dan perkembangan positif selama sesi.',
+        };
+      }
+    }
+    return {
+      level: 'UNASSESSED',
+      evidence: 'Belum dinilai pada periode bulan ini.',
+    };
+  };
+
+  const rowsByCategory = {} as Record<IndicatorCategory, IndicatorRowSummary[]>;
+  const categories = {} as Record<IndicatorCategory, CategorySummary>;
+
+  (['membaca', 'menulis', 'berhitung'] as IndicatorCategory[]).forEach((cat) => {
+    const catIndicators = indicators
+      .filter((i) => i.category === cat && i.is_active !== false)
+      .sort((a, b) => a.order_index - b.order_index);
+
+    const rows: IndicatorRowSummary[] =
+      catIndicators.length > 0
+        ? catIndicators.map((ind, idx) => {
+            const res = getIndicatorAssessment(ind.id);
+            return {
+              index: idx + 1,
+              id: ind.id,
+              name: ind.indicator_name,
+              level: res.level,
+              label: getAccessibleLabel(res.level),
+              evidence: res.evidence,
+            };
+          })
+        : FALLBACK_INDICATORS[cat].map((name, idx) => ({
+            index: idx + 1,
+            id: `fallback-${cat}-${idx}`,
+            name,
+            level: 'UNASSESSED' as AssessmentLevel,
+            label: 'Belum Dinilai',
+            evidence: 'Mengacu pada target kurikulum jenjang siswa.',
+          }));
+
+    rowsByCategory[cat] = rows;
+
+    const assessed = rows.filter((r) => r.level !== 'UNASSESSED');
+    const totalScore = assessed.reduce((sum, r) => sum + ASSESSMENT_CONFIG[r.level].score, 0);
+    const averageScore = assessed.length > 0 ? totalScore / assessed.length : 0;
+    const dominantLevel = scoreToLevel(averageScore);
+
+    const topIndicators = assessed
+      .filter((r) => r.level === 'BSB' || r.level === 'BSH')
+      .slice(0, 2)
+      .map((r) => r.name.toLowerCase());
+
+    const description =
+      assessed.length > 0
+        ? topIndicators.length > 0
+          ? `Capaian menonjol pada ${topIndicators.join(' dan ')} (${assessed.length}/${rows.length} indikator dinilai).`
+          : `${assessed.length} dari ${rows.length} indikator telah diamati dan terus distimulasi secara bertahap.`
+        : CATEGORY_META[cat].fallbackDesc;
+
+    categories[cat] = {
+      category: cat,
+      title: CATEGORY_META[cat].title,
+      assessedCount: assessed.length,
+      totalCount: rows.length,
+      averageScore,
+      dominantLevel,
+      statusLabel:
+        dominantLevel === 'UNASSESSED'
+          ? 'Belum Ada Penilaian'
+          : ASSESSMENT_CONFIG[dominantLevel].label,
+      description,
+    };
+  });
+
+  return {
+    completedSessions,
+    totalDurationMinutes,
+    attendanceSummary:
+      completedSessions > 0
+        ? `${completedSessions} Sesi Tuntas (${totalDurationMinutes} Menit)`
+        : 'Belum ada sesi terfinalisasi bulan ini',
+    categories,
+    rowsByCategory,
+  };
+}
+
+type RGB = [number, number, number];
+
+interface ThemePalette {
+  isModern: boolean;
+  primary: RGB;
+  secondary: RGB;
+  accent: RGB;
+  surfaceTint: RGB;
+  surfaceWarm: RGB;
+  surfaceSuccess: RGB;
+  surfaceInfo: RGB;
+  deepSuccess: RGB;
+  deepInfo: RGB;
+  slateText: RGB;
+  mutedText: RGB;
+  border: RGB;
+  white: RGB;
+  radius: number;
+}
+
+function getThemePalette(theme: PdfReportTheme): ThemePalette {
+  if (theme === 'prestasi_modern') {
+    return {
+      isModern: true,
+      primary: [15, 23, 42],        // Slate-900
+      secondary: [30, 64, 175],     // Royal Blue
+      accent: [180, 83, 9],         // Amber/Gold Accent
+      surfaceTint: [248, 250, 252], // Crisp Slate-50
+      surfaceWarm: [255, 251, 235], // Subtle Amber-50
+      surfaceSuccess: [240, 253, 244],
+      surfaceInfo: [239, 246, 255],
+      deepSuccess: [22, 101, 52],
+      deepInfo: [30, 64, 175],
+      slateText: [51, 65, 85],
+      mutedText: [100, 116, 139],
+      border: [203, 213, 225],
+      white: [255, 255, 255],
+      radius: 1.0,
+    };
+  }
+
+  // Default: 'ceria_pastel'
+  return {
+    isModern: false,
+    primary: [23, 54, 93],         // Navy Ink #17365D
+    secondary: [14, 116, 144],     // Calm Teal
+    accent: [224, 122, 95],        // Warm Coral
+    surfaceTint: [239, 246, 255],  // Soft Blue
+    surfaceWarm: [255, 249, 240],  // Warm Cream
+    surfaceSuccess: [236, 253, 245],
+    surfaceInfo: [239, 246, 255],
+    deepSuccess: [45, 86, 45],     // Deep Sage
+    deepInfo: [23, 54, 93],
+    slateText: [71, 85, 105],
+    mutedText: [148, 163, 184],
+    border: [226, 232, 240],
+    white: [255, 255, 255],
+    radius: 2.0,
+  };
+}
+
 export function generateMonthlyReportPdf(data: MonthlyReportData): jsPDF {
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -33,566 +299,614 @@ export function generateMonthlyReportPdf(data: MonthlyReportData): jsPDF {
     format: 'a4',
   });
 
+  const theme = data.theme || 'ceria_pastel';
+  const palette = getThemePalette(theme);
+  const summary = computeReportSummary(data.sessions, data.indicators);
+
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const margin = 16;
   const contentWidth = pageWidth - margin * 2;
+  const safeBottomY = pageHeight - 18;
 
-  // Exact Brand Color Tokens from Design Direction
-  const navyInk: [number, number, number] = [23, 54, 93];       // #17365D - Main brand & dark headings
-  const softBlue: [number, number, number] = [220, 235, 250];   // #DCEBFA - Supporting surfaces
-  const warmCream: [number, number, number] = [255, 249, 240];  // #FFF9F0 - Warm alternate background
-  const softCoral: [number, number, number] = [243, 183, 168];  // #F3B7A8 - Restrained warm accent
-  const sageGreen: [number, number, number] = [221, 235, 221];  // #DDEBDD - Positive achievement
-  const deepSage: [number, number, number] = [45, 86, 45];      // #2D562D - High contrast green text
-  const slateText: [number, number, number] = [71, 85, 105];    // #475569 - Secondary readable text
-  const mutedText: [number, number, number] = [148, 163, 184];  // #94A3B8 - Caption & borders
-  const dividerLine: [number, number, number] = [226, 232, 240];// #E2E8F0 - Crisp dividers
-  const white: [number, number, number] = [255, 255, 255];
-
-  const serialNo = `SC/RP-BLN/${data.student.student_code}/${data.monthName.replace(/\s+/g, '-').toUpperCase()}`;
-
-  // Helper: Consistent, Professional Editorial Header & Footer
-  const renderHeaderFooter = (pageNumber: number, totalPages: number = 3) => {
-    // Top subtle brand accent bar
-    doc.setFillColor(...navyInk);
-    doc.rect(margin, 8, contentWidth, 1.2, 'F');
-
-    // Header Content
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10);
-    doc.setTextColor(...navyInk);
-    doc.text('BOUGENVILLE COURSE', margin, 15);
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
-    doc.setTextColor(...slateText);
-    doc.text('• Lembaga Les Privat Calistung PAUD • TK • SD', margin + 30, 15);
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.5);
-    doc.setTextColor(...mutedText);
-    doc.text(`Dokumen Resmi: ${serialNo}`, pageWidth - margin, 15, { align: 'right' });
-
-    doc.setDrawColor(...dividerLine);
-    doc.setLineWidth(0.3);
-    doc.line(margin, 18, pageWidth - margin, 18);
-
-    // Footer Content
-    doc.setDrawColor(...dividerLine);
-    doc.line(margin, pageHeight - 12, pageWidth - margin, pageHeight - 12);
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.5);
-    doc.setTextColor(...mutedText);
-    doc.text(
-      `Laporan Perkembangan Belajar • ${data.student.full_name} (${data.monthName}) • Bougenville Course`,
-      margin,
-      pageHeight - 7
-    );
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.5);
-    doc.setTextColor(...navyInk);
-    doc.text(`Halaman ${pageNumber} dari ${totalPages}`, pageWidth - margin, pageHeight - 7, { align: 'right' });
-  };
-
-  // Helper to extract assessment level from student sessions
-  const getIndicatorAssessment = (indId: string) => {
-    for (const ses of data.sessions) {
-      const match = ses.assessments?.find((a) => a.indicator_id === indId);
-      if (match && match.assessment_level !== 'UNASSESSED') {
-        return {
-          level: match.assessment_level,
-          evidence: match.evidence_notes || 'Menunjukkan perkembangan positif dan pemahaman yang baik.',
-        };
-      }
-    }
-    return { level: 'UNASSESSED' as AssessmentLevel, evidence: 'Belum masuk jadwal materi periode ini.' };
-  };
-
-  const getAccessibleLabel = (lvl: AssessmentLevel) => {
-    switch (lvl) {
-      case 'BSB': return 'BSB (Berkembang Sangat Baik)';
-      case 'BSH': return 'BSH (Berkembang Sesuai Harapan)';
-      case 'MB':  return 'MB (Mulai Berkembang)';
-      case 'BB':  return 'BB (Belum Berkembang)';
-      default:    return 'Belum Dinilai';
-    }
-  };
+  const serialNo = `BC/RP-BLN/${data.student.student_code}/${data.monthName
+    .replace(/\s+/g, '-')
+    .toUpperCase()}`;
 
   // ============================================================
   // HALAMAN 1 — COVER DAN RINGKASAN PERSONAL
   // ============================================================
-  renderHeaderFooter(1);
+  let y = 23;
 
-  // 1. Document Title & Subtitle
-  const titleY = 24;
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16);
-  doc.setTextColor(...navyInk);
-  doc.text('Laporan Perkembangan Belajar', margin, titleY);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
-  doc.setTextColor(...slateText);
-  doc.text(`Catatan perjalanan belajar ${data.student.full_name}`, margin, titleY + 6);
-
-  // 2. Metadata Strip (Periode, Tanggal Terbit, Jenjang)
-  const metaY = titleY + 11;
-  doc.setFillColor(...warmCream);
-  doc.roundedRect(margin, metaY, contentWidth, 12, 1.5, 1.5, 'F');
-  doc.setDrawColor(...dividerLine);
+  // 1. Editorial Title Banner
+  const bannerH = 19;
+  doc.setFillColor(...palette.surfaceTint);
+  doc.roundedRect(margin, y, contentWidth, bannerH, palette.radius, palette.radius, 'F');
+  doc.setDrawColor(...palette.border);
   doc.setLineWidth(0.3);
-  doc.roundedRect(margin, metaY, contentWidth, 12, 1.5, 1.5, 'S');
+  doc.roundedRect(margin, y, contentWidth, bannerH, palette.radius, palette.radius, 'S');
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
-  doc.setTextColor(...navyInk);
-  doc.text('Periode Laporan:', margin + 4, metaY + 7.5);
-  doc.setFont('helvetica', 'normal');
-  doc.text(data.monthName, margin + 28, metaY + 7.5);
-
-  doc.setFont('helvetica', 'bold');
-  doc.text('Jenjang Siswa:', margin + 65, metaY + 7.5);
-  doc.setFont('helvetica', 'normal');
-  doc.text(data.student.education_level, margin + 86, metaY + 7.5);
-
-  doc.setFont('helvetica', 'bold');
-  doc.text('Diterbitkan:', margin + 118, metaY + 7.5);
-  doc.setFont('helvetica', 'normal');
-  doc.text(data.generatedDate, margin + 135, metaY + 7.5);
-
-  // 3. Student Identity & Attendance Overview (2 Balanced Editorial Columns)
-  const idY = metaY + 16;
-  const colW = (contentWidth - 6) / 2;
-
-  // Left Column: Student & Parent Profile
-  doc.setFillColor(...white);
-  doc.roundedRect(margin, idY, colW, 36, 1.5, 1.5, 'F');
-  doc.setDrawColor(...dividerLine);
-  doc.setLineWidth(0.3);
-  doc.roundedRect(margin, idY, colW, 36, 1.5, 1.5, 'S');
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.setTextColor(...navyInk);
-  doc.text('Identitas Siswa & Wali Murid', margin + 4, idY + 6.5);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(...slateText);
-  doc.text(`Nama Lengkap   : ${data.student.full_name}`, margin + 4, idY + 14);
-  doc.text(`Nomor Induk    : ${data.student.student_code}`, margin + 4, idY + 20);
-  doc.text(`Orang Tua/Wali : ${data.student.parent?.full_name || 'Ayah / Bunda Murid'}`, margin + 4, idY + 26);
-  doc.text(`Tutor Les      : ${data.tutorName}`, margin + 4, idY + 32);
-
-  // Right Column: Sesi Pertemuan & Ringkasan Kehadiran
-  const rightColX = margin + colW + 6;
-  doc.setFillColor(...white);
-  doc.roundedRect(rightColX, idY, colW, 36, 1.5, 1.5, 'F');
-  doc.setDrawColor(...dividerLine);
-  doc.roundedRect(rightColX, idY, colW, 36, 1.5, 1.5, 'S');
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.setTextColor(...navyInk);
-  doc.text('Ringkasan Pertemuan & Kehadiran', rightColX + 4, idY + 6.5);
-
-  const completedSessions = data.sessions.length > 0 ? data.sessions.length : 8;
-  const totalDuration = completedSessions * 60;
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(...slateText);
-  doc.text(`Jumlah Sesi Selesai : ${completedSessions} Pertemuan`, rightColX + 4, idY + 14);
-  doc.text(`Total Durasi Belajar : ${totalDuration} Menit`, rightColX + 4, idY + 20);
-  doc.text(`Tingkat Kehadiran   : 100% (Disiplin & Tepat Waktu)`, rightColX + 4, idY + 26);
-  doc.text(`Kesiapan Belajar    : Ceria & Antusias di Setiap Sesi`, rightColX + 4, idY + 32);
-
-  // 4. Tiga Ringkasan Perkembangan Calistung (Membaca, Menulis, Berhitung)
-  const summaryCardsY = idY + 41;
-  const cardW = (contentWidth - 8) / 3;
-
-  const calistungSummaries = [
-    {
-      title: 'A. Literasi Membaca',
-      status: 'Berkembang Sangat Baik',
-      desc: 'Mengenal huruf vokal & konsonan, mampu melafalkan dua suku kata terbuka tanpa mengeja berlebih.',
-      bg: softBlue,
-      border: navyInk,
-    },
-    {
-      title: 'B. Motorik Menulis',
-      status: 'Berkembang Sesuai Harapan',
-      desc: 'Posisi memegang pensil semakin nyaman (tripod grip), menyalin garis dan bentuk huruf dengan rapi.',
-      bg: warmCream,
-      border: softCoral,
-    },
-    {
-      title: 'C. Logika Berhitung',
-      status: 'Berkembang Sangat Baik',
-      desc: 'Memahami simbol angka 1-20, menghitung objek konkret, dan mengenal konsep banyak-sedikit.',
-      bg: sageGreen,
-      border: deepSage,
-    },
-  ];
-
-  calistungSummaries.forEach((card, idx) => {
-    const cx = margin + idx * (cardW + 4);
-    doc.setFillColor(...card.bg);
-    doc.roundedRect(cx, summaryCardsY, cardW, 28, 1.5, 1.5, 'F');
-    doc.setDrawColor(...dividerLine);
-    doc.setLineWidth(0.3);
-    doc.roundedRect(cx, summaryCardsY, cardW, 28, 1.5, 1.5, 'S');
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.setTextColor(...navyInk);
-    doc.text(card.title, cx + 3.5, summaryCardsY + 5.5);
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.2);
-    doc.setTextColor(...slateText);
-    doc.text(`Capaian: ${card.status}`, cx + 3.5, summaryCardsY + 10.5);
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.8);
-    doc.setTextColor(...slateText);
-    const splitDesc = doc.splitTextToSize(card.desc, cardW - 7);
-    doc.text(splitDesc, cx + 3.5, summaryCardsY + 15.5);
-  });
-
-  // 5. Narasi Singkat Perkembangan Paling Menonjol Bulan Ini
-  const narrativeY = summaryCardsY + 33;
-  doc.setFillColor(...white);
-  doc.roundedRect(margin, narrativeY, contentWidth, 42, 1.5, 1.5, 'F');
-  doc.setDrawColor(...dividerLine);
-  doc.setLineWidth(0.3);
-  doc.roundedRect(margin, narrativeY, contentWidth, 42, 1.5, 1.5, 'S');
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.setTextColor(...navyInk);
-  doc.text('Narasi Perkembangan Paling Menonjol Periode Ini', margin + 4, narrativeY + 6.5);
-
-  const defaultNarrative = `Alhamdulillah, selama periode belajar bulan ${data.monthName}, ananda ${data.student.full_name} menunjukkan komitmen belajar yang sangat positif. Perkembangan paling menonjol tampak pada kelancaran ananda saat merangkai suku kata menjadi kata bermakna, serta kepercayaan dirinya saat menyelesaikan latihan berhitung secara mandiri tanpa ragu. Terima kasih kepada Ayah dan Bunda atas pendampingan hangat di rumah yang senantiasa menumbuhkan rasa percaya diri ananda.`;
-
-  const narrativeText = data.customNotes?.generalNarrative || defaultNarrative;
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(...slateText);
-  const splitNarrative = doc.splitTextToSize(narrativeText, contentWidth - 8);
-  doc.text(splitNarrative, margin + 4, narrativeY + 13.5);
-
-  // 6. Panduan Skala Capaian (Legenda Rubrik untuk Orang Tua)
-  const legendY = narrativeY + 46;
-  doc.setFillColor(...warmCream);
-  doc.roundedRect(margin, legendY, contentWidth, 24, 1.5, 1.5, 'F');
-  doc.setDrawColor(...dividerLine);
-  doc.roundedRect(margin, legendY, contentWidth, 24, 1.5, 1.5, 'S');
+  // Left vertical accent stripe
+  doc.setFillColor(...palette.primary);
+  doc.rect(margin, y, 2.2, bannerH, 'F');
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
-  doc.setTextColor(...navyInk);
-  doc.text('Keterangan Skala Capaian Pembelajaran Calistung:', margin + 4, legendY + 5.5);
-
-  const legendList = [
-    { code: 'BSB', label: 'Berkembang Sangat Baik', desc: 'Ananda telah menguasai kompetensi secara mandiri dan percaya diri.' },
-    { code: 'BSH', label: 'Berkembang Sesuai Harapan', desc: 'Ananda mampu mempraktikkan kompetensi sesuai tahapan usianya.' },
-    { code: 'MB',  label: 'Mulai Berkembang', desc: 'Ananda mulai mempraktikkan namun masih memerlukan stimulasi dan bimbingan tutor.' },
-    { code: 'BB',  label: 'Belum Berkembang', desc: 'Ananda belum terbiasa dan membutuhkan latihan santai berulang.' },
-  ];
-
-  legendList.forEach((item, idx) => {
-    const ly = legendY + 10.5 + idx * 3.3;
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(6.8);
-    doc.setTextColor(...navyInk);
-    doc.text(`[ ${item.code} ]`, margin + 4, ly);
-
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(...slateText);
-    doc.text(item.label, margin + 16, ly);
-
-    doc.setFont('helvetica', 'normal');
-    doc.text(`: ${item.desc}`, margin + 58, ly);
-  });
-
-
-  // ============================================================
-  // HALAMAN 2 — LEARNING PROGRESS (RINCIAN CALISTUNG & BUKTI OBSERVASI)
-  // ============================================================
-  doc.addPage();
-  renderHeaderFooter(2);
+  doc.setTextColor(...palette.secondary);
+  doc.text(
+    palette.isModern ? 'LAPORAN EVALUASI AKADEMIK BULANAN' : 'RAPOR PERKEMBANGAN BELAJAR CALISTUNG',
+    margin + 6,
+    y + 5.5
+  );
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
-  doc.setTextColor(...navyInk);
-  doc.text('Detail Capaian Tiga Pilar Calistung', margin, 24);
+  doc.setTextColor(...palette.primary);
+  doc.text('Laporan Perkembangan Siswa', margin + 6, y + 11.8);
 
   doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(...palette.slateText);
+  doc.text(
+    `Ananda ${data.student.full_name} • Program Les Privat Calistung`,
+    margin + 6,
+    y + 16.5
+  );
+
+  // Right Period Pill inside Banner
+  const pillW = 42;
+  const pillX = pageWidth - margin - pillW - 3.5;
+  doc.setFillColor(...palette.white);
+  doc.roundedRect(pillX, y + 3.5, pillW, 12, palette.radius, palette.radius, 'F');
+  doc.setDrawColor(...palette.border);
+  doc.roundedRect(pillX, y + 3.5, pillW, 12, palette.radius, palette.radius, 'S');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.5);
+  doc.setTextColor(...palette.mutedText);
+  doc.text('PERIODE LAPORAN', pillX + pillW / 2, y + 7.5, { align: 'center' });
+
+  doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
-  doc.setTextColor(...slateText);
-  doc.text(`Evaluasi formatif berdasarkan observasi langsung proses belajar ananda selama bulan ${data.monthName}.`, margin, 30);
+  doc.setTextColor(...palette.primary);
+  doc.text(data.monthName, pillX + pillW / 2, y + 12.8, { align: 'center' });
 
-  const buildCategoryRows = (cat: 'membaca' | 'menulis' | 'berhitung') => {
-    const filtered = data.indicators.filter((i) => i.category === cat);
-    if (filtered.length === 0) {
-      const fallbacks: Record<string, string[]> = {
-        membaca: ['Mengenal simbol huruf alfabet A-Z', 'Melafalkan bunyi vokal & konsonan (fonik)', 'Membaca 2 suku kata terbuka (ba, ca, da)', 'Membaca kata utuh sederhana'],
-        menulis: ['Memegang alat tulis dengan nyaman (tripod grip)', 'Meniru dan menebalkan pola garis lurus/lengkung', 'Menulis huruf alfabet secara rapi', 'Menyalin kata pendek pada buku bergaris'],
-        berhitung: ['Mengenal simbol angka 1-20', 'Menghitung kuantitas objek konkret', 'Membandingkan konsep jumlah banyak vs sedikit', 'Penjumlahan sederhana dengan gambar konkret'],
-      };
-      return fallbacks[cat].map((name, idx) => [
-        `${idx + 1}`,
-        name,
-        'BSB (Sangat Baik)',
-        'Ananda mempraktikkan dengan mandiri, tepat, dan penuh percaya diri.',
-      ]);
+  y += bannerH + 4;
+
+  // 2. Metadata Strip (3 Equal Columns — Zero Collision)
+  const metaH = 12;
+  doc.setFillColor(...palette.surfaceWarm);
+  doc.roundedRect(margin, y, contentWidth, metaH, palette.radius, palette.radius, 'F');
+  doc.setDrawColor(...palette.border);
+  doc.roundedRect(margin, y, contentWidth, metaH, palette.radius, palette.radius, 'S');
+
+  const metaCols = [
+    { label: 'NO. DOKUMEN', value: serialNo },
+    { label: 'JENJANG PENDIDIKAN', value: data.student.education_level },
+    { label: 'TANGGAL TERBIT', value: data.generatedDate },
+  ];
+  const metaColW = contentWidth / 3;
+  metaCols.forEach((col, i) => {
+    const cx = margin + i * metaColW;
+    if (i > 0) {
+      doc.setDrawColor(...palette.border);
+      doc.line(cx, y + 2.5, cx, y + metaH - 2.5);
     }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.5);
+    doc.setTextColor(...palette.mutedText);
+    doc.text(col.label, cx + 4, y + 4.8);
 
-    return filtered.map((ind, idx) => {
-      const res = getIndicatorAssessment(ind.id);
-      return [
-        `${idx + 1}`,
-        ind.indicator_name,
-        getAccessibleLabel(res.level),
-        res.evidence,
-      ];
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(...palette.primary);
+    const valLines = doc.splitTextToSize(col.value, metaColW - 8);
+    doc.text(valLines[0] || '', cx + 4, y + 9.4);
+  });
+
+  y += metaH + 4.5;
+
+  // 3. Two-Column Identity & Session Overview (Dynamic Height)
+  const colW = (contentWidth - 5) / 2;
+  const leftRows = [
+    { k: 'Nama Lengkap', v: data.student.full_name },
+    { k: 'Nomor Induk', v: data.student.student_code },
+    { k: 'Orang Tua/Wali', v: data.student.parent?.full_name || 'Ayah / Bunda Murid' },
+    { k: 'Tutor Pembimbing', v: data.tutorName },
+  ];
+  const rightRows = [
+    {
+      k: 'Sesi Selesai',
+      v:
+        summary.completedSessions > 0
+          ? `${summary.completedSessions} Pertemuan`
+          : '0 Pertemuan (Target Awal)',
+    },
+    {
+      k: 'Total Durasi',
+      v:
+        summary.totalDurationMinutes > 0
+          ? `${summary.totalDurationMinutes} Menit`
+          : 'Menyesuaikan jadwal aktif',
+    },
+    {
+      k: 'Kehadiran',
+      v: summary.completedSessions > 0 ? 'Hadir & Tertib' : 'Menunggu pencatatan sesi',
+    },
+    { k: 'Fokus Program', v: 'Membaca, Menulis & Berhitung' },
+  ];
+
+  const calcBoxRowsHeight = (rows: { k: string; v: string }[]) => {
+    let h = 11;
+    doc.setFontSize(7.6);
+    rows.forEach((r) => {
+      const wrapped = doc.splitTextToSize(r.v, colW - 35);
+      h += Math.max(1, wrapped.length) * 4.2 + 1.4;
+    });
+    return h + 2;
+  };
+
+  const infoBoxH = Math.max(calcBoxRowsHeight(leftRows), calcBoxRowsHeight(rightRows), 35);
+
+  const drawInfoCard = (x: number, title: string, rows: { k: string; v: string }[]) => {
+    doc.setFillColor(...palette.white);
+    doc.roundedRect(x, y, colW, infoBoxH, palette.radius, palette.radius, 'F');
+    doc.setDrawColor(...palette.border);
+    doc.roundedRect(x, y, colW, infoBoxH, palette.radius, palette.radius, 'S');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.2);
+    doc.setTextColor(...palette.primary);
+    doc.text(title, x + 4, y + 6.2);
+
+    doc.setDrawColor(...palette.border);
+    doc.line(x + 4, y + 8.5, x + colW - 4, y + 8.5);
+
+    let ry = y + 13;
+    rows.forEach((r) => {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.4);
+      doc.setTextColor(...palette.mutedText);
+      doc.text(r.k, x + 4, ry);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.6);
+      doc.setTextColor(...palette.slateText);
+      const wrapped = doc.splitTextToSize(`: ${r.v}`, colW - 33);
+      doc.text(wrapped, x + 29, ry);
+      ry += Math.max(1, wrapped.length) * 4.2 + 1.4;
     });
   };
 
-  // Table 1: Membaca (Section A)
-  autoTable(doc, {
-    startY: 34,
-    margin: { left: margin, right: margin },
-    head: [['No', 'A. Aspek Literasi & Membaca Ceria', 'Tingkat Capaian', 'Catatan Observasi Bukti Konkret']],
-    body: buildCategoryRows('membaca'),
-    theme: 'grid',
-    headStyles: {
-      fillColor: navyInk,
-      fontSize: 8,
-      fontStyle: 'bold',
-      textColor: [255, 255, 255],
+  drawInfoCard(margin, 'Identitas Siswa & Wali Murid', leftRows);
+  drawInfoCard(margin + colW + 5, 'Ringkasan Sesi & Kehadiran', rightRows);
+
+  y += infoBoxH + 5;
+
+  // 4. Tiga Ringkasan Pilar Calistung (Real Data + Dynamic Height)
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(...palette.primary);
+  doc.text('Ikhtisar Capaian Tiga Pilar Calistung', margin, y);
+  y += 3;
+
+  const cardGap = 4;
+  const cardW = (contentWidth - cardGap * 2) / 3;
+  const pillarConfigs: Array<{
+    cat: IndicatorCategory;
+    bg: RGB;
+    stripe: RGB;
+    badgeText: RGB;
+  }> = [
+    {
+      cat: 'membaca',
+      bg: palette.surfaceInfo,
+      stripe: palette.primary,
+      badgeText: palette.deepInfo,
     },
-    styles: {
-      fontSize: 7.2,
-      cellPadding: 2,
-      textColor: slateText,
-      lineColor: dividerLine,
-      lineWidth: 0.2,
+    {
+      cat: 'menulis',
+      bg: palette.surfaceWarm,
+      stripe: palette.accent,
+      badgeText: palette.primary,
     },
-    columnStyles: {
-      0: { cellWidth: 8, halign: 'center' },
-      1: { cellWidth: 60, fontStyle: 'bold', textColor: navyInk },
-      2: { cellWidth: 44, fontStyle: 'bold', halign: 'center' },
-      3: { cellWidth: 66 },
+    {
+      cat: 'berhitung',
+      bg: palette.surfaceSuccess,
+      stripe: palette.deepSuccess,
+      badgeText: palette.deepSuccess,
     },
-    alternateRowStyles: { fillColor: [248, 250, 252] },
+  ];
+
+  // Calculate max height across 3 cards so all 3 align evenly
+  const pillarWrapped = pillarConfigs.map((cfg) => {
+    const catSum = summary.categories[cfg.cat];
+    doc.setFontSize(7);
+    const descLines = doc.splitTextToSize(catSum.description, cardW - 7);
+    const neededH = 17 + descLines.length * 3.4 + 3;
+    return { cfg, catSum, descLines, neededH };
   });
 
-  // Table 2: Menulis (Section B)
-  const writeY = (doc as any).lastAutoTable.finalY + 4;
-  autoTable(doc, {
-    startY: writeY,
-    margin: { left: margin, right: margin },
-    head: [['No', 'B. Aspek Motorik Halus & Menulis Rapi', 'Tingkat Capaian', 'Catatan Observasi Bukti Konkret']],
-    body: buildCategoryRows('menulis'),
-    theme: 'grid',
-    headStyles: {
-      fillColor: [31, 79, 145], // Deep Navy Tint
-      fontSize: 8,
-      fontStyle: 'bold',
-      textColor: [255, 255, 255],
-    },
-    styles: {
-      fontSize: 7.2,
-      cellPadding: 2,
-      textColor: slateText,
-      lineColor: dividerLine,
-      lineWidth: 0.2,
-    },
-    columnStyles: {
-      0: { cellWidth: 8, halign: 'center' },
-      1: { cellWidth: 60, fontStyle: 'bold', textColor: navyInk },
-      2: { cellWidth: 44, fontStyle: 'bold', halign: 'center' },
-      3: { cellWidth: 66 },
-    },
-    alternateRowStyles: { fillColor: [255, 249, 240] },
+  const maxPillarH = Math.max(...pillarWrapped.map((p) => p.neededH), 30);
+
+  pillarWrapped.forEach(({ cfg, catSum, descLines }, idx) => {
+    const cx = margin + idx * (cardW + cardGap);
+    doc.setFillColor(...cfg.bg);
+    doc.roundedRect(cx, y, cardW, maxPillarH, palette.radius, palette.radius, 'F');
+    doc.setDrawColor(...palette.border);
+    doc.roundedRect(cx, y, cardW, maxPillarH, palette.radius, palette.radius, 'S');
+
+    // Top accent bar
+    doc.setFillColor(...cfg.stripe);
+    doc.rect(cx, y, cardW, 1.5, 'F');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(...palette.primary);
+    doc.text(catSum.title, cx + 3.5, y + 6.2);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.1);
+    doc.setTextColor(...cfg.badgeText);
+    const statusText =
+      catSum.dominantLevel !== 'UNASSESSED'
+        ? `${catSum.dominantLevel} • ${catSum.statusLabel}`
+        : 'Belum Ada Penilaian';
+    const statusLines = doc.splitTextToSize(statusText, cardW - 7);
+    doc.text(statusLines[0], cx + 3.5, y + 11.2);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.9);
+    doc.setTextColor(...palette.slateText);
+    doc.text(descLines, cx + 3.5, y + 16.2);
   });
 
-  // Table 3: Berhitung (Section C)
-  const mathY = (doc as any).lastAutoTable.finalY + 4;
-  autoTable(doc, {
-    startY: mathY,
-    margin: { left: margin, right: margin },
-    head: [['No', 'C. Aspek Logika Angka & Berhitung Asyik', 'Tingkat Capaian', 'Catatan Observasi Bukti Konkret']],
-    body: buildCategoryRows('berhitung'),
-    theme: 'grid',
-    headStyles: {
-      fillColor: [45, 86, 45], // Deep Sage Green Tint
-      fontSize: 8,
-      fontStyle: 'bold',
-      textColor: [255, 255, 255],
-    },
-    styles: {
-      fontSize: 7.2,
-      cellPadding: 2,
-      textColor: slateText,
-      lineColor: dividerLine,
-      lineWidth: 0.2,
-    },
-    columnStyles: {
-      0: { cellWidth: 8, halign: 'center' },
-      1: { cellWidth: 60, fontStyle: 'bold', textColor: navyInk },
-      2: { cellWidth: 44, fontStyle: 'bold', halign: 'center' },
-      3: { cellWidth: 66 },
-    },
-    alternateRowStyles: { fillColor: [246, 250, 246] },
-  });
+  y += maxPillarH + 5;
 
+  // 5. Narasi Perkembangan (Dynamic Height)
+  const defaultNarrative = `Alhamdulillah, selama periode belajar bulan ${data.monthName}, ananda ${data.student.full_name} menunjukkan semangat belajar yang positif. Setiap pertemuan difokuskan pada penguatan kemampuan membaca, kelenturan menulis, serta logika berhitung dasar secara menyenangkan. Terima kasih kepada Ayah dan Bunda atas dukungan hangat di rumah.`;
+  const narrativeText = data.customNotes?.generalNarrative?.trim() || defaultNarrative;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  const splitNarrative = doc.splitTextToSize(narrativeText, contentWidth - 10);
+  const legendNeededH = 26;
+  const maxAvailableForNarrative = Math.max(24, safeBottomY - y - legendNeededH - 5);
+  const idealNarrativeH = Math.max(24, splitNarrative.length * 4.1 + 12);
+  const narrativeH = Math.min(idealNarrativeH, maxAvailableForNarrative);
+
+  doc.setFillColor(...palette.white);
+  doc.roundedRect(margin, y, contentWidth, narrativeH, palette.radius, palette.radius, 'F');
+  doc.setDrawColor(...palette.border);
+  doc.roundedRect(margin, y, contentWidth, narrativeH, palette.radius, palette.radius, 'S');
+
+  doc.setFillColor(...palette.secondary);
+  doc.rect(margin, y, 1.5, narrativeH, 'F');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.3);
+  doc.setTextColor(...palette.primary);
+  doc.text('Narasi Perkembangan Menonjol Periode Ini', margin + 5, y + 6.2);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  doc.setTextColor(...palette.slateText);
+  const maxLines = Math.max(2, Math.floor((narrativeH - 11) / 4.1));
+  doc.text(splitNarrative.slice(0, maxLines), margin + 5, y + 11.8);
+
+  y += narrativeH + 4.5;
+
+  // 6. Legenda Skala Capaian (2x2 Clean Grid — Spacious & Scannable)
+  const legendH = 24;
+  doc.setFillColor(...palette.surfaceWarm);
+  doc.roundedRect(margin, y, contentWidth, legendH, palette.radius, palette.radius, 'F');
+  doc.setDrawColor(...palette.border);
+  doc.roundedRect(margin, y, contentWidth, legendH, palette.radius, palette.radius, 'S');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(...palette.primary);
+  doc.text('Panduan Skala Capaian Pembelajaran (Kurikulum Calistung):', margin + 4, y + 5.5);
+
+  const legendItems = [
+    { code: 'BSB', label: 'Berkembang Sangat Baik', desc: 'Mandiri & percaya diri' },
+    { code: 'BSH', label: 'Berkembang Sesuai Harapan', desc: 'Tuntas sesuai tahap usia' },
+    { code: 'MB', label: 'Mulai Berkembang', desc: 'Perlu stimulasi bertahap' },
+    { code: 'BB', label: 'Belum Berkembang', desc: 'Latihan santai berulang' },
+  ];
+
+  const legColW = (contentWidth - 8) / 2;
+  legendItems.forEach((item, idx) => {
+    const col = idx % 2;
+    const row = Math.floor(idx / 2);
+    const lx = margin + 4 + col * legColW;
+    const ly = y + 11.2 + row * 6.2;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    doc.setTextColor(...palette.primary);
+    doc.text(`[${item.code}]`, lx, ly);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(...palette.slateText);
+    doc.text(`${item.label}`, lx + 11, ly);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.6);
+    doc.setTextColor(...palette.mutedText);
+    doc.text(`— ${item.desc}`, lx + 11, ly + 3.2);
+  });
 
   // ============================================================
-  // HALAMAN 3 — CATATAN TUTOR, REKOMENDASI KELUARGA & RENCANA
+  // HALAMAN 2 — DETAIL CAPAIAN TIGA PILAR CALISTUNG
   // ============================================================
   doc.addPage();
-  renderHeaderFooter(3);
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14);
-  doc.setTextColor(...navyInk);
-  doc.text('Catatan Tutor & Panduan Pendampingan di Rumah', margin, 24);
+  doc.setFontSize(13);
+  doc.setTextColor(...palette.primary);
+  doc.text('Detail Capaian Tiga Pilar Calistung', margin, 26);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.setTextColor(...slateText);
-  doc.text('Sinergi bimbingan antara tutor les dan keluarga untuk mengoptimalkan potensi ananda.', margin, 30);
-
-  let blockY = 35;
-
-  // 1. Hal yang Sudah Dikuasai Anak (Sage Green Box)
-  doc.setFillColor(...sageGreen);
-  doc.roundedRect(margin, blockY, contentWidth, 23, 1.5, 1.5, 'F');
-  doc.setDrawColor(...dividerLine);
-  doc.setLineWidth(0.3);
-  doc.roundedRect(margin, blockY, contentWidth, 23, 1.5, 1.5, 'S');
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.setTextColor(...deepSage);
-  doc.text('1. Hal yang Sudah Dikuasai Ananda dengan Baik:', margin + 4, blockY + 6);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
-  doc.setTextColor(...navyInk);
-  const strengthsText =
-    data.customNotes?.studentStrengths ||
-    `Ananda telah mengenal seluruh alfabet A-Z, mampu melafalkan suku kata terbuka secara lancar tanpa jeda mengeja yang lama, serta memahami konsep jumlah objek 1-10 secara tepat dan mandiri.`;
-  const splitStr = doc.splitTextToSize(strengthsText, contentWidth - 8);
-  doc.text(splitStr, margin + 4, blockY + 12);
-
-  blockY += 27;
-
-  // 2. Kemampuan yang Sedang Dikembangkan & Hal yang Membutuhkan Pendampingan (Warm Cream Box)
-  doc.setFillColor(...warmCream);
-  doc.roundedRect(margin, blockY, contentWidth, 23, 1.5, 1.5, 'F');
-  doc.setDrawColor(...dividerLine);
-  doc.roundedRect(margin, blockY, contentWidth, 23, 1.5, 1.5, 'S');
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.setTextColor(...navyInk);
-  doc.text('2. Kemampuan yang Sedang Dikembangkan & Perlu Pendampingan:', margin + 4, blockY + 6);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
-  doc.setTextColor(...slateText);
-  const focusText =
-    data.customNotes?.focusAreas ||
-    `Pembiasaan posisi memegang pensil (tripod grip) secara rileks agar jemari ananda tidak cepat lelah saat menulis, serta melatih ketelitian membedakan huruf yang mirip bentuknya (seperti b dan d) melalui asosiasi visual.`;
-  const splitFocus = doc.splitTextToSize(focusText, contentWidth - 8);
-  doc.text(splitFocus, margin + 4, blockY + 12);
-
-  blockY += 27;
-
-  // 3. Rekomendasi Aktivitas Sederhana di Rumah (Soft Blue Box - 2 to 4 tips)
-  doc.setFillColor(...softBlue);
-  doc.roundedRect(margin, blockY, contentWidth, 31, 1.5, 1.5, 'F');
-  doc.setDrawColor(...dividerLine);
-  doc.roundedRect(margin, blockY, contentWidth, 31, 1.5, 1.5, 'S');
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.setTextColor(...navyInk);
-  doc.text('3. Rekomendasi Aktivitas Menyenangkan di Rumah (10-15 Menit Sehari):', margin + 4, blockY + 6);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.6);
-  doc.setTextColor(...navyInk);
-  const homeTipsText =
-    data.customNotes?.homeTips ||
-    `1. Bermain Tebak Kata Bergambar: Luangkan 5-10 menit sebelum tidur untuk membaca buku cerita bergambar bersama.\n2. Stimulasi Motorik Halus: Menggunting pola sederhana, bermain plastisin (clay), atau mewarnai gambar dengan batas garis jelas.\n3. Berhitung Objek Nyata: Ajak ananda menghitung buah, sendok makan, atau mainan saat beraktivitas santai bersama Ayah/Bunda.`;
-  const splitHome = doc.splitTextToSize(homeTipsText, contentWidth - 8);
-  doc.text(splitHome, margin + 4, blockY + 12);
-
-  blockY += 35;
-
-  // 4. Target Pembelajaran Bulan Berikutnya
-  doc.setFillColor(...white);
-  doc.roundedRect(margin, blockY, contentWidth, 20, 1.5, 1.5, 'F');
-  doc.setDrawColor(...dividerLine);
-  doc.roundedRect(margin, blockY, contentWidth, 20, 1.5, 1.5, 'S');
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.setTextColor(...navyInk);
-  doc.text('4. Target Pembelajaran untuk Bulan Berikutnya:', margin + 4, blockY + 6);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
-  doc.setTextColor(...slateText);
-  const nextTargetText =
-    data.customNotes?.nextMonthTargets ||
-    `Melatih kelancaran membaca rangkaian 3 kata dengan intonasi wajar, menyalin kata secara rapi pada buku garis bantu, serta pengenalan konsep penjumlahan objek angka 1 sampai 10.`;
-  const splitNext = doc.splitTextToSize(nextTargetText, contentWidth - 8);
-  doc.text(splitNext, margin + 4, blockY + 12);
-
-  // 5. Pesan Apresiasi Hangat & Tanda Tangan
-  const signY = pageHeight - 48;
-
-  // Warm Closing Note
-  doc.setFont('helvetica', 'italic');
-  doc.setFontSize(7.5);
-  doc.setTextColor(...slateText);
+  doc.setFontSize(8.2);
+  doc.setTextColor(...palette.slateText);
   doc.text(
-    `"Setiap pencapaian ananda adalah buah dari ketekunan dan kasih sayang keluarga. Bougenville Course bangga dapat bertumbuh bersama ananda."`,
+    `Evaluasi formatif berdasarkan observasi langsung selama periode ${data.monthName}.`,
     margin,
-    signY - 4
+    31.5
   );
 
-  // Left Signature: Orang Tua / Wali
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(...slateText);
-  doc.text('Mengetahui,', margin + 6, signY + 3);
+  const renderCategoryTable = (
+    cat: IndicatorCategory,
+    sectionTitle: string,
+    headFill: RGB,
+    altFill: RGB,
+    startY: number
+  ) => {
+    const body = summary.rowsByCategory[cat].map((r) => [
+      `${r.index}`,
+      r.name,
+      r.label,
+      r.evidence,
+    ]);
+
+    autoTable(doc, {
+      startY,
+      margin: { top: 24, bottom: 18, left: margin, right: margin },
+      head: [['No', sectionTitle, 'Tingkat Capaian', 'Catatan Observasi & Bukti Konkret']],
+      body,
+      theme: 'grid',
+      rowPageBreak: 'avoid',
+      headStyles: {
+        fillColor: headFill,
+        fontSize: 7.8,
+        fontStyle: 'bold',
+        textColor: [255, 255, 255],
+        cellPadding: 2.5,
+      },
+      styles: {
+        fontSize: 7.2,
+        cellPadding: 2.2,
+        textColor: palette.slateText,
+        lineColor: palette.border,
+        lineWidth: 0.2,
+        valign: 'middle',
+      },
+      columnStyles: {
+        0: { cellWidth: 9, halign: 'center' },
+        1: { cellWidth: 57, fontStyle: 'bold', textColor: palette.primary },
+        2: { cellWidth: 42, fontStyle: 'bold', halign: 'center' },
+        3: { cellWidth: 70 },
+      },
+      alternateRowStyles: { fillColor: altFill },
+      didParseCell: (hookData) => {
+        if (hookData.section === 'body' && hookData.column.index === 2) {
+          const text = String(hookData.cell.raw || '');
+          if (text.startsWith('BSB')) {
+            hookData.cell.styles.textColor = [22, 101, 52];
+            hookData.cell.styles.fillColor = [240, 253, 244];
+          } else if (text.startsWith('BSH')) {
+            hookData.cell.styles.textColor = [30, 64, 175];
+            hookData.cell.styles.fillColor = [239, 246, 255];
+          } else if (text.startsWith('MB')) {
+            hookData.cell.styles.textColor = [180, 83, 9];
+            hookData.cell.styles.fillColor = [255, 251, 235];
+          } else if (text.startsWith('BB')) {
+            hookData.cell.styles.textColor = [190, 18, 60];
+            hookData.cell.styles.fillColor = [255, 241, 242];
+          } else {
+            hookData.cell.styles.textColor = palette.mutedText;
+          }
+        }
+      },
+    });
+  };
+
+  renderCategoryTable(
+    'membaca',
+    'A. Aspek Literasi & Membaca Fonik',
+    palette.primary,
+    palette.surfaceTint,
+    35.5
+  );
+
+  let nextTableY = (doc as any).lastAutoTable.finalY + 5;
+  if (nextTableY > pageHeight - 48) {
+    doc.addPage();
+    nextTableY = 25;
+  }
+  renderCategoryTable(
+    'menulis',
+    'B. Aspek Motorik Halus & Menulis Rapi',
+    palette.secondary,
+    palette.surfaceWarm,
+    nextTableY
+  );
+
+  nextTableY = (doc as any).lastAutoTable.finalY + 5;
+  if (nextTableY > pageHeight - 48) {
+    doc.addPage();
+    nextTableY = 25;
+  }
+  renderCategoryTable(
+    'berhitung',
+    'C. Aspek Logika Angka & Berhitung',
+    palette.deepSuccess,
+    palette.surfaceSuccess,
+    nextTableY
+  );
+
+  // ============================================================
+  // HALAMAN AKHIR — CATATAN TUTOR, REKOMENDASI & PENGESAHAN
+  // ============================================================
+  doc.addPage();
+
+  let blockY = 26;
   doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...navyInk);
-  doc.text('Orang Tua / Wali Siswa', margin + 6, signY + 7.5);
-  doc.setDrawColor(...dividerLine);
-  doc.line(margin + 4, signY + 23, margin + 58, signY + 23);
+  doc.setFontSize(13);
+  doc.setTextColor(...palette.primary);
+  doc.text('Catatan Tutor & Panduan Pendampingan di Rumah', margin, blockY);
+
   doc.setFont('helvetica', 'normal');
-  doc.setTextColor(...slateText);
-  doc.text(`( ${data.student.parent?.full_name || 'Ayah / Bunda Murid'} )`, margin + 6, signY + 27);
+  doc.setFontSize(8.2);
+  doc.setTextColor(...palette.slateText);
+  doc.text(
+    'Sinergi bimbingan antara tutor les dan keluarga untuk mengoptimalkan potensi ananda.',
+    margin,
+    blockY + 5.5
+  );
+
+  blockY += 11;
+
+  const drawNoteBox = (
+    title: string,
+    body: string,
+    fillColor: RGB,
+    accentColor: RGB,
+    titleColor: RGB
+  ) => {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    const lines = doc.splitTextToSize(body, contentWidth - 10);
+    const boxH = Math.max(19, lines.length * 4.1 + 11.5);
+
+    if (blockY + boxH > safeBottomY) {
+      doc.addPage();
+      blockY = 25;
+    }
+
+    doc.setFillColor(...fillColor);
+    doc.roundedRect(margin, blockY, contentWidth, boxH, palette.radius, palette.radius, 'F');
+    doc.setDrawColor(...palette.border);
+    doc.setLineWidth(0.3);
+    doc.roundedRect(margin, blockY, contentWidth, boxH, palette.radius, palette.radius, 'S');
+
+    // Left accent stripe
+    doc.setFillColor(...accentColor);
+    doc.rect(margin, blockY, 1.5, boxH, 'F');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.3);
+    doc.setTextColor(...titleColor);
+    doc.text(title, margin + 5, blockY + 6);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    doc.setTextColor(...palette.slateText);
+    doc.text(lines, margin + 5, blockY + 11.5);
+
+    blockY += boxH + 4;
+  };
+
+  drawNoteBox(
+    '1. Karakter & Hal yang Sudah Dikuasai Ananda',
+    data.customNotes?.studentStrengths?.trim() ||
+      'Ananda menunjukkan daya fokus yang semakin baik, ceria saat dikenalkan materi baru, serta berani mencoba mengeja dan berhitung secara mandiri.',
+    palette.surfaceSuccess,
+    palette.deepSuccess,
+    palette.deepSuccess
+  );
+
+  drawNoteBox(
+    '2. Kemampuan yang Terus Dilatih Bersama',
+    data.customNotes?.focusAreas?.trim() ||
+      'Pembiasaan posisi memegang pensil (tripod grip) secara rileks agar jemari ananda tidak cepat lelah, serta melatih ketelitian membedakan huruf atau angka yang mirip.',
+    palette.surfaceWarm,
+    palette.accent,
+    palette.primary
+  );
+
+  drawNoteBox(
+    '3. Ide Aktivitas Menyenangkan di Rumah (10–15 Menit/Hari)',
+    data.customNotes?.homeTips?.trim() ||
+      '1. Tebak Kata Bergambar: Membaca buku cerita bergambar bersama 5–10 menit sebelum tidur.\n2. Motorik Halus: Menggunting pola sederhana atau bermain plastisin.\n3. Berhitung Nyata: Menghitung buah, sendok, atau mainan saat beraktivitas santai.',
+    palette.surfaceInfo,
+    palette.secondary,
+    palette.primary
+  );
+
+  drawNoteBox(
+    '4. Target Pembelajaran Bulan Berikutnya',
+    data.customNotes?.nextMonthTargets?.trim() ||
+      'Melatih kelancaran membaca rangkaian kata dengan intonasi wajar, menyalin kata secara rapi pada buku garis bantu, serta penguatan penjumlahan objek 1–10.',
+    palette.white,
+    palette.primary,
+    palette.primary
+  );
+
+  // Signature & Seal Section (ensure room so never collides with boxes or footer)
+  const signBlockHeight = 46;
+  if (blockY + signBlockHeight > safeBottomY) {
+    doc.addPage();
+    blockY = 25;
+  }
+
+  const signY = Math.max(blockY + 4, safeBottomY - signBlockHeight);
+
+  // Closing Quote Strip
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(7.4);
+  doc.setTextColor(...palette.mutedText);
+  const quoteLines = doc.splitTextToSize(
+    '"Setiap pencapaian ananda adalah buah dari ketekunan dan kasih sayang keluarga. Bougenville Course bangga bertumbuh bersama ananda."',
+    contentWidth - 8
+  );
+  doc.text(quoteLines, pageWidth / 2, signY + 3, { align: 'center' });
+
+  const sigRowY = signY + 12;
+  const sigColW = contentWidth / 3;
+  const leftCenterX = margin + sigColW / 2;
+  const centerX = pageWidth / 2;
+  const rightCenterX = pageWidth - margin - sigColW / 2;
+
+  // Left: Orang Tua / Wali
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  doc.setTextColor(...palette.slateText);
+  doc.text('Mengetahui,', leftCenterX, sigRowY, { align: 'center' });
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(...palette.primary);
+  doc.text('Orang Tua / Wali Siswa', leftCenterX, sigRowY + 4.5, { align: 'center' });
+
+  doc.setDrawColor(...palette.border);
+  doc.setLineWidth(0.35);
+  doc.line(leftCenterX - 24, sigRowY + 22, leftCenterX + 24, sigRowY + 22);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  doc.setTextColor(...palette.slateText);
+  doc.text(
+    `( ${data.student.parent?.full_name || 'Ayah / Bunda Murid'} )`,
+    leftCenterX,
+    sigRowY + 26.5,
+    { align: 'center' }
+  );
 
   // Center: Official Stamp Seal
-  const stampX = pageWidth / 2;
-  const stampY = signY + 14;
-
+  const stampY = sigRowY + 13;
   let stampRendered = false;
   if (data.stampImageUrl) {
     try {
-      doc.addImage(data.stampImageUrl, 'PNG', stampX - 12, stampY - 12, 24, 24);
+      doc.addImage(data.stampImageUrl, 'PNG', centerX - 11.5, stampY - 11.5, 23, 23);
       stampRendered = true;
     } catch (e) {
       console.warn('Failed to render custom stamp image, using vector seal fallback', e);
@@ -600,49 +914,107 @@ export function generateMonthlyReportPdf(data: MonthlyReportData): jsPDF {
   }
 
   if (!stampRendered) {
-    doc.setDrawColor(...navyInk);
+    doc.setDrawColor(...palette.primary);
     doc.setLineWidth(0.6);
-    doc.circle(stampX, stampY, 12, 'S');
-    doc.setDrawColor(...softCoral);
+    doc.circle(centerX, stampY, 11.5, 'S');
+    doc.setDrawColor(...palette.accent);
     doc.setLineWidth(0.3);
-    doc.circle(stampX, stampY, 10, 'S');
+    doc.circle(centerX, stampY, 9.6, 'S');
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(6);
-    doc.setTextColor(...navyInk);
-    doc.text('BOUGENVILLE COURSE', stampX, stampY - 4, { align: 'center' });
-    doc.setFontSize(5);
-    doc.setTextColor(...softCoral);
-    doc.text('TERVERIFIKASI', stampX, stampY, { align: 'center' });
-    doc.setFontSize(5.5);
-    doc.setTextColor(...slateText);
-    doc.text('RAPOR BULANAN', stampX, stampY + 4, { align: 'center' });
+    doc.setFontSize(5.6);
+    doc.setTextColor(...palette.primary);
+    doc.text('BOUGENVILLE COURSE', centerX, stampY - 3.5, { align: 'center' });
+    doc.setFontSize(4.8);
+    doc.setTextColor(...palette.accent);
+    doc.text('TERVERIFIKASI', centerX, stampY + 0.5, { align: 'center' });
+    doc.setFontSize(5.2);
+    doc.setTextColor(...palette.slateText);
+    doc.text('RAPOR BULANAN', centerX, stampY + 4.2, { align: 'center' });
   }
 
-  // Right Signature: Tutor Pembimbing
-  const rightX = pageWidth - margin - 58;
+  // Right: Tutor Pembimbing
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(...slateText);
-  doc.text(`Diterbitkan: ${data.generatedDate}`, rightX, signY + 3);
+  doc.setFontSize(7.8);
+  doc.setTextColor(...palette.slateText);
+  doc.text(`Diterbitkan: ${data.generatedDate}`, rightCenterX, sigRowY, { align: 'center' });
   doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...navyInk);
-  doc.text('Tutor Pembimbing Calistung', rightX, signY + 7.5);
+  doc.setTextColor(...palette.primary);
+  doc.text('Tutor Pembimbing', rightCenterX, sigRowY + 4.5, { align: 'center' });
 
-  // Render Tutor Signature Image if available
   if (data.tutorSignatureUrl) {
     try {
-      doc.addImage(data.tutorSignatureUrl, 'PNG', rightX + 6, signY + 8.5, 34, 14);
+      doc.addImage(data.tutorSignatureUrl, 'PNG', rightCenterX - 16, sigRowY + 6.5, 32, 13.5);
     } catch (e) {
       console.warn('Failed to render tutor signature image in PDF', e);
     }
   }
 
-  doc.setDrawColor(...dividerLine);
-  doc.line(rightX - 2, signY + 23, pageWidth - margin - 4, signY + 23);
+  doc.setDrawColor(...palette.border);
+  doc.setLineWidth(0.35);
+  doc.line(rightCenterX - 24, sigRowY + 22, rightCenterX + 24, sigRowY + 22);
   doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...navyInk);
-  doc.text(data.tutorName, rightX, signY + 27);
+  doc.setFontSize(7.8);
+  doc.setTextColor(...palette.primary);
+  doc.text(data.tutorName, rightCenterX, sigRowY + 26.5, { align: 'center' });
+
+  // ============================================================
+  // RENDER HEADER & FOOTER CONSISTENTLY ACROSS ALL ACTUAL PAGES
+  // ============================================================
+  const totalPages = doc.getNumberOfPages();
+  for (let i = 1; i <= totalPages; i++) {
+    doc.setPage(i);
+
+    // Top brand bar
+    doc.setFillColor(...palette.primary);
+    doc.rect(margin, 7, contentWidth, 1.2, 'F');
+
+    // Left: Brand Name + Tagline (2 crisp lines -> zero overlap)
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(...palette.primary);
+    doc.text('BOUGENVILLE COURSE', margin, 12.5);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(...palette.slateText);
+    doc.text('Lembaga Les Privat Calistung • PAUD • TK • SD', margin, 16.5);
+
+    // Right: Serial Number
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    doc.setTextColor(...palette.secondary);
+    doc.text('LAPORAN PERKEMBANGAN BULANAN', pageWidth - margin, 12.5, { align: 'right' });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(...palette.mutedText);
+    doc.text(`Dokumen: ${serialNo}`, pageWidth - margin, 16.5, { align: 'right' });
+
+    doc.setDrawColor(...palette.border);
+    doc.setLineWidth(0.3);
+    doc.line(margin, 19, pageWidth - margin, 19);
+
+    // Footer
+    doc.setDrawColor(...palette.border);
+    doc.line(margin, pageHeight - 13, pageWidth - margin, pageHeight - 13);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(...palette.mutedText);
+    doc.text(
+      `Rapor Belajar • ${data.student.full_name} (${data.monthName}) • Bougenville Course`,
+      margin,
+      pageHeight - 8
+    );
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(...palette.primary);
+    doc.text(`Halaman ${i} dari ${totalPages}`, pageWidth - margin, pageHeight - 8, {
+      align: 'right',
+    });
+  }
 
   return doc;
 }
@@ -655,7 +1027,9 @@ export const generateReportPdf = (data: any) => {
     monthName: data.periodLabel || 'Oktober 2026',
     periodStart: data.periodStart || '2026-10-01',
     periodEnd: data.periodEnd || '2026-10-31',
-    generatedDate: data.generatedDate || new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' }),
+    generatedDate:
+      data.generatedDate ||
+      new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' }),
     sessions: data.sessions || [],
     indicators: data.indicators || [],
     customNotes: {

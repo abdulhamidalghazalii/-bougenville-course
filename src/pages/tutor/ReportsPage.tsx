@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useAppStore } from '../../lib/store';
-import { generateMonthlyReportPdf, PdfReportTheme } from '../../lib/pdfGenerator';
-import { LearningReport, Student, LearningSession } from '../../types';
+import { generateMonthlyReportPdf, computeReportSummary, PdfReportTheme } from '../../lib/pdfGenerator';
+import { LearningReport, ASSESSMENT_CONFIG } from '../../types';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { Badge } from '../../components/ui/Badge';
@@ -103,11 +103,26 @@ export const ReportsPage: React.FC = () => {
     });
   }, [store, selectedStudent, selectedMonthIndex, selectedYear]);
 
+  const reportSummary = useMemo(
+    () => computeReportSummary(studentMonthSessions, indicators),
+    [studentMonthSessions, indicators]
+  );
+
+  const generatedDateLabel = useMemo(
+    () =>
+      new Date().toLocaleDateString('id-ID', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      }),
+    []
+  );
+
   // Reset or fill smart narrative defaults when student or month changes
-  const applySmartDefaults = () => {
+  const applySmartDefaults = (silent = false) => {
     if (!selectedStudent) return;
     setGeneralNarrative(
-      `Alhamdulillah, selama periode belajar bulan ${monthName}, ananda ${selectedStudent.full_name} mengikuti seluruh sesi les privat calistung dengan sangat ceria, penuh antusiasme, dan menunjukkan kemajuan belajar yang membanggakan. Ananda semakin mandiri dalam memegang alat tulis dengan posisi nyaman, melafalkan bunyi suku kata secara jelas dan percaya diri, serta aktif memahami konsep angka dan logika benda konkret. Kerjasama hangat Ayah dan Bunda dalam mendampingi kegiatan bermain edukatif di rumah memberikan dampak positif yang luar biasa bagi rasa percaya diri ananda.`
+      `Alhamdulillah, selama periode belajar bulan ${monthName}, ananda ${selectedStudent.full_name} mengikuti sesi les privat calistung dengan sangat ceria, penuh antusiasme, dan menunjukkan kemajuan belajar yang membanggakan. Ananda semakin mandiri dalam memegang alat tulis dengan posisi nyaman, melafalkan bunyi suku kata secara jelas dan percaya diri, serta aktif memahami konsep angka dan logika benda konkret. Kerjasama hangat Ayah dan Bunda dalam mendampingi kegiatan bermain edukatif di rumah memberikan dampak positif yang luar biasa bagi rasa percaya diri ananda.`
     );
     setStudentStrengths(
       `Ananda menunjukkan daya fokus yang semakin baik, selalu ceria dan penasaran saat dikenalkan materi baru, serta tidak ragu untuk mencoba mengeja dan menulis sendiri secara mandiri. Daya juang dan keaktifan ananda di setiap pertemuan les patut diacungi jempol!`
@@ -121,13 +136,15 @@ export const ReportsPage: React.FC = () => {
     setNextTargets(
       `Melatih kelancaran membaca rangkaian 3 kata dengan intonasi santai, meningkatkan kerapian menyalin tulisan pada garis bantu buku, serta pengenalan konsep penjumlahan objek kuantitas angka 1 sampai 10.`
     );
-    showToast('Template narasi apresiatif berhasil dimuat!');
+    if (!silent) {
+      showToast('Template narasi apresiatif berhasil dimuat!');
+    }
   };
 
-  // Run on mount or when student changes if empty
+  // Update smart defaults when student or period changes
   React.useEffect(() => {
-    if (!generalNarrative && selectedStudent) {
-      applySmartDefaults();
+    if (selectedStudent) {
+      applySmartDefaults(true);
     }
   }, [selectedStudentId, selectedMonthIndex, selectedYear]);
 
@@ -135,12 +152,20 @@ export const ReportsPage: React.FC = () => {
     const targetStudent = existingReport?.student || selectedStudent;
     if (!targetStudent) return;
 
-    const reportMonth = existingReport ? existingReport.summary_notes?.match(/bulan (.*?)(\.|$)/)?.[1] || monthName : monthName;
-    const dateFormatted = new Date().toLocaleDateString('id-ID', {
-      day: 'numeric',
-      month: 'long',
-      year: 'numeric',
-    });
+    const reportMonth = existingReport
+      ? existingReport.summary_notes?.match(/bulan (.*?)(\.|$)/)?.[1] || monthName
+      : monthName;
+
+    const targetSessions = existingReport
+      ? store.getStudentSessions(targetStudent.id).filter(
+          (s) =>
+            s.status === 'finalized' &&
+            s.session_date >= existingReport.period_start &&
+            s.session_date <= existingReport.period_end
+        )
+      : studentMonthSessions;
+
+    const useCurrentNotes = !existingReport || existingReport.student_id === selectedStudent?.id;
 
     const doc = generateMonthlyReportPdf({
       student: targetStudent,
@@ -148,17 +173,19 @@ export const ReportsPage: React.FC = () => {
       monthName: reportMonth,
       periodStart: existingReport?.period_start || periodDates.startStr,
       periodEnd: existingReport?.period_end || periodDates.endStr,
-      generatedDate: dateFormatted,
-      sessions: studentMonthSessions,
+      generatedDate: generatedDateLabel,
+      sessions: targetSessions,
       indicators,
       theme: pdfTheme,
-      customNotes: {
-        generalNarrative: generalNarrative || undefined,
-        studentStrengths: studentStrengths || undefined,
-        focusAreas: focusAreas || undefined,
-        homeTips: homeTips || undefined,
-        nextMonthTargets: nextTargets || undefined,
-      },
+      customNotes: useCurrentNotes
+        ? {
+            generalNarrative: generalNarrative || undefined,
+            studentStrengths: studentStrengths || undefined,
+            focusAreas: focusAreas || undefined,
+            homeTips: homeTips || undefined,
+            nextMonthTargets: nextTargets || undefined,
+          }
+        : undefined,
       tutorSignatureUrl: store.getTutorSignature(),
       stampImageUrl: store.getCourseStamp(),
     });
@@ -426,7 +453,7 @@ Bougenville Course - Belajar Ceria, Tumbuh Penuh Percaya Diri ✨`;
               variant="outline"
               size="sm"
               leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
-              onClick={applySmartDefaults}
+              onClick={() => applySmartDefaults(false)}
             >
               Reset Teks Cerdas
             </Button>
@@ -464,30 +491,42 @@ Bougenville Course - Belajar Ceria, Tumbuh Penuh Percaya Diri ✨`;
         </div>
       )}
 
-      {/* Anti-AI-Slop Metric Summary Strip (Replaces the 4 Rainbow Candy Cards) */}
+      {/* Metric Summary Strip */}
       <div className="bg-white rounded-lg border border-slateGray-200 p-4 grid grid-cols-2 md:grid-cols-4 divide-y md:divide-y-0 md:divide-x divide-slateGray-200">
         <div className="p-2 sm:p-3">
           <span className="text-[11px] font-bold uppercase text-slateGray-500 block">Pertemuan Tuntas</span>
-          <div className="text-xl font-bold text-navyInk-700 mt-1">{studentMonthSessions.length || 8} Sesi</div>
+          <div className="text-xl font-bold text-navyInk-700 mt-1">
+            {reportSummary.completedSessions} Sesi
+          </div>
           <span className="text-[11px] text-slateGray-400 mt-0.5 block">Periode {monthName}</span>
         </div>
 
         <div className="p-2 sm:p-3">
-          <span className="text-[11px] font-bold uppercase text-slateGray-500 block">Tingkat Kehadiran</span>
-          <div className="text-xl font-bold text-navyInk-700 mt-1">100% Ceria</div>
-          <span className="text-[11px] text-deepSage font-medium mt-0.5 block">Presensi tertib & disiplin</span>
+          <span className="text-[11px] font-bold uppercase text-slateGray-500 block">Status Sesi</span>
+          <div className="text-xl font-bold text-navyInk-700 mt-1">
+            {reportSummary.completedSessions > 0 ? 'Tertib & Hadir' : 'Belum Tercatat'}
+          </div>
+          <span className="text-[11px] text-deepSage font-medium mt-0.5 block">
+            {reportSummary.completedSessions > 0 ? 'Presensi sesi terfinalisasi' : 'Gunakan target jenjang'}
+          </span>
         </div>
 
         <div className="p-2 sm:p-3">
           <span className="text-[11px] font-bold uppercase text-slateGray-500 block">Total Waktu Belajar</span>
-          <div className="text-xl font-bold text-navyInk-700 mt-1">{(studentMonthSessions.length || 8) * 60} Menit</div>
+          <div className="text-xl font-bold text-navyInk-700 mt-1">
+            {reportSummary.totalDurationMinutes} Menit
+          </div>
           <span className="text-[11px] text-slateGray-400 mt-0.5 block">Bimbingan privat intensif</span>
         </div>
 
         <div className="p-2 sm:p-3">
-          <span className="text-[11px] font-bold uppercase text-slateGray-500 block">Observasi Karakter</span>
-          <div className="text-xl font-bold text-navyInk-700 mt-1">Mandiri & Percaya Diri</div>
-          <span className="text-[11px] text-slateGray-500 mt-0.5 block">Fokus & antusias belajar</span>
+          <span className="text-[11px] font-bold uppercase text-slateGray-500 block">Template PDF Aktif</span>
+          <div className="text-xl font-bold text-navyInk-700 mt-1">
+            {pdfTheme === 'prestasi_modern' ? 'Akademik' : 'Ceria Edukatif'}
+          </div>
+          <span className="text-[11px] text-slateGray-500 mt-0.5 block">
+            {pdfTheme === 'prestasi_modern' ? 'Formal TK-B & SD' : 'Hangat PAUD & TK'}
+          </span>
         </div>
       </div>
 
@@ -626,266 +665,436 @@ Bougenville Course - Belajar Ceria, Tumbuh Penuh Percaya Diri ✨`;
             </span>
           </div>
 
-          {/* Sheet Canvas: Crisp, Physical Editorial Paper */}
-          <div className="bg-white rounded-lg border border-slateGray-300 p-6 md:p-8 shadow-sm relative overflow-hidden transition-all text-slateGray-800">
+          {/* Sheet Canvas: Crisp, Physical Editorial Paper matching PDF Output */}
+          <div
+            className={`bg-white border border-slateGray-300 shadow-sm relative overflow-hidden transition-all text-slateGray-800 ${
+              pdfTheme === 'prestasi_modern' ? 'rounded' : 'rounded-xl'
+            }`}
+          >
+            {/* Top Brand Accent Bar */}
+            <div
+              className={`h-1.5 w-full ${
+                pdfTheme === 'prestasi_modern' ? 'bg-slate-900' : 'bg-navyInk-700'
+              }`}
+            />
 
-            {/* HALAMAN 1 PREVIEW */}
-            {previewPage === 1 && (
-              <div className="space-y-5 animate-in fade-in duration-200 text-xs">
-                {/* Header Branding */}
-                <div className="flex items-center justify-between border-b border-slateGray-200 pb-3">
-                  <div>
-                    <span className="text-sm font-bold text-navyInk-800 tracking-tight">BOUGENVILLE COURSE</span>
-                    <p className="text-[10px] text-slateGray-500">Bimbingan Belajar Calistung Berbasis Karakter & Fonik Anak</p>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-[9px] font-bold text-navyInk-700 block uppercase tracking-wider">Laporan Resmi Bulanan</span>
-                    <span className="text-[9px] font-mono text-slateGray-400">NO: BC/RP/{selectedStudent?.student_code || '001'}</span>
-                  </div>
+            <div className="p-6 md:p-8 space-y-5">
+              {/* Consistent Document Running Header */}
+              <div className="flex items-start justify-between border-b border-slateGray-200 pb-3 gap-4">
+                <div>
+                  <span
+                    className={`text-sm font-bold tracking-tight block ${
+                      pdfTheme === 'prestasi_modern' ? 'text-slate-900' : 'text-navyInk-800'
+                    }`}
+                  >
+                    BOUGENVILLE COURSE
+                  </span>
+                  <p className="text-[10px] text-slateGray-500">
+                    Lembaga Les Privat Calistung • PAUD • TK • SD
+                  </p>
                 </div>
+                <div className="text-right shrink-0">
+                  <span className="text-[9px] font-bold text-navyInk-700 block uppercase tracking-wider">
+                    Laporan Perkembangan Bulanan
+                  </span>
+                  <span className="text-[9px] font-mono text-slateGray-400">
+                    BC/RP-BLN/{selectedStudent?.student_code || '001'}/{monthName.replace(/\s+/g, '-').toUpperCase()}
+                  </span>
+                </div>
+              </div>
 
-                {/* Document Title Banner */}
-                <div className="p-3.5 rounded-lg border border-slateGray-200 bg-slateGray-50 flex items-center justify-between">
-                  <div>
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-navyInk-700 block">
-                      Laporan Perkembangan Belajar
-                    </span>
-                    <h3 className="text-sm font-bold text-navyInk-800 mt-0.5">
-                      RAPOR CALISTUNG BULANAN
-                    </h3>
-                    <p className="text-[10px] text-slateGray-500">
-                      Membaca Fonik, Menulis Motorik Halus & Logika Bilangan
+              {/* HALAMAN 1 PREVIEW */}
+              {previewPage === 1 && (
+                <div className="space-y-4 animate-in fade-in duration-200 text-xs">
+                  {/* Editorial Title Banner */}
+                  <div
+                    className={`p-3.5 border border-slateGray-200 border-l-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                      pdfTheme === 'prestasi_modern'
+                        ? 'rounded bg-slate-50 border-l-slate-900'
+                        : 'rounded-lg bg-blue-50/50 border-l-navyInk-700'
+                    }`}
+                  >
+                    <div>
+                      <span className="text-[9.5px] font-bold uppercase tracking-wider text-navyInk-700 block">
+                        {pdfTheme === 'prestasi_modern'
+                          ? 'Laporan Evaluasi Akademik Bulanan'
+                          : 'Rapor Perkembangan Belajar Calistung'}
+                      </span>
+                      <h3 className="text-base font-bold text-navyInk-800 mt-0.5">
+                        Laporan Perkembangan Siswa
+                      </h3>
+                      <p className="text-[10px] text-slateGray-500">
+                        Ananda {selectedStudent?.full_name || '-'} • Program Les Privat Calistung
+                      </p>
+                    </div>
+                    <div className="text-center bg-white px-3.5 py-2 rounded border border-slateGray-200 shrink-0">
+                      <span className="text-[8.5px] text-slateGray-400 uppercase block font-bold tracking-wider">
+                        Periode Laporan
+                      </span>
+                      <span className="text-xs font-bold text-navyInk-800">{monthName}</span>
+                    </div>
+                  </div>
+
+                  {/* Metadata 3-Col Strip */}
+                  <div className="rounded-lg border border-slateGray-200 bg-amber-50/40 grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slateGray-200 text-[10.5px]">
+                    <div className="px-3 py-2">
+                      <span className="text-[9px] font-bold uppercase text-slateGray-400 block">No. Dokumen</span>
+                      <span className="font-semibold text-navyInk-800 font-mono text-[10px]">
+                        BC/RP-BLN/{selectedStudent?.student_code || '001'}
+                      </span>
+                    </div>
+                    <div className="px-3 py-2">
+                      <span className="text-[9px] font-bold uppercase text-slateGray-400 block">Jenjang Pendidikan</span>
+                      <span className="font-semibold text-navyInk-800">{selectedStudent?.education_level || '-'}</span>
+                    </div>
+                    <div className="px-3 py-2">
+                      <span className="text-[9px] font-bold uppercase text-slateGray-400 block">Tanggal Terbit</span>
+                      <span className="font-semibold text-navyInk-800">{generatedDateLabel}</span>
+                    </div>
+                  </div>
+
+                  {/* 2-Col Student Identity & Session Overview */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px]">
+                    <div className="rounded-lg border border-slateGray-200 bg-white p-3.5 space-y-1.5">
+                      <h4 className="font-bold text-navyInk-800 text-[11px] border-b border-slateGray-100 pb-1.5">
+                        Identitas Siswa & Wali Murid
+                      </h4>
+                      <div className="grid grid-cols-[95px_1fr] gap-y-1 text-[10.5px]">
+                        <span className="text-slateGray-400 font-semibold">Nama Lengkap</span>
+                        <span className="text-navyInk-800 font-semibold">: {selectedStudent?.full_name || '-'}</span>
+                        <span className="text-slateGray-400 font-semibold">Nomor Induk</span>
+                        <span className="text-slateGray-700 font-mono">: {selectedStudent?.student_code || '-'}</span>
+                        <span className="text-slateGray-400 font-semibold">Orang Tua/Wali</span>
+                        <span className="text-slateGray-700">: {selectedStudent?.parent?.full_name || 'Ayah / Bunda'}</span>
+                        <span className="text-slateGray-400 font-semibold">Tutor</span>
+                        <span className="text-slateGray-700">: {currentTutor?.full_name || 'Tutor Bougenville'}</span>
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-slateGray-200 bg-white p-3.5 space-y-1.5">
+                      <h4 className="font-bold text-navyInk-800 text-[11px] border-b border-slateGray-100 pb-1.5">
+                        Ringkasan Sesi & Kehadiran
+                      </h4>
+                      <div className="grid grid-cols-[95px_1fr] gap-y-1 text-[10.5px]">
+                        <span className="text-slateGray-400 font-semibold">Sesi Selesai</span>
+                        <span className="text-navyInk-800 font-semibold">
+                          : {reportSummary.completedSessions > 0 ? `${reportSummary.completedSessions} Pertemuan` : '0 Pertemuan (Target Awal)'}
+                        </span>
+                        <span className="text-slateGray-400 font-semibold">Total Durasi</span>
+                        <span className="text-slateGray-700">
+                          : {reportSummary.totalDurationMinutes > 0 ? `${reportSummary.totalDurationMinutes} Menit` : 'Menyesuaikan jadwal'}
+                        </span>
+                        <span className="text-slateGray-400 font-semibold">Kehadiran</span>
+                        <span className="text-deepSage font-semibold">
+                          : {reportSummary.completedSessions > 0 ? 'Hadir & Tertib' : 'Menunggu pencatatan sesi'}
+                        </span>
+                        <span className="text-slateGray-400 font-semibold">Fokus Program</span>
+                        <span className="text-slateGray-700">: Membaca, Menulis & Berhitung</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 3 Pillar Summary Cards (Real Data) */}
+                  <div className="space-y-1.5">
+                    <h4 className="font-bold text-[11px] text-navyInk-800">
+                      Ikhtisar Capaian Tiga Pilar Calistung
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      {(
+                        [
+                          {
+                            cat: 'membaca',
+                            boxCls: 'bg-blue-50/70 border-t-navyInk-700',
+                            badgeCls: 'text-navyInk-700',
+                          },
+                          {
+                            cat: 'menulis',
+                            boxCls: 'bg-amber-50/60 border-t-amber-600',
+                            badgeCls: 'text-amber-800',
+                          },
+                          {
+                            cat: 'berhitung',
+                            boxCls: 'bg-emerald-50/60 border-t-emerald-700',
+                            badgeCls: 'text-emerald-800',
+                          },
+                        ] as const
+                      ).map((item) => {
+                        const catSum = reportSummary.categories[item.cat];
+                        return (
+                          <div
+                            key={item.cat}
+                            className={`rounded-lg border border-slateGray-200 border-t-2 p-3 space-y-1 ${item.boxCls}`}
+                          >
+                            <div className="font-bold text-[11px] text-navyInk-800">{catSum.title}</div>
+                            <div className={`text-[10px] font-bold ${item.badgeCls}`}>
+                              {catSum.dominantLevel !== 'UNASSESSED'
+                                ? `${catSum.dominantLevel} • ${catSum.statusLabel}`
+                                : 'Belum Ada Penilaian'}
+                            </div>
+                            <p className="text-[10px] text-slateGray-600 leading-relaxed">
+                              {catSum.description}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Narasi Preview */}
+                  <div className="rounded-lg border border-slateGray-200 border-l-4 border-l-cyan-700 p-3.5 space-y-1.5 bg-white">
+                    <h4 className="font-bold text-[11px] text-navyInk-800">
+                      Narasi Perkembangan Menonjol Periode Ini
+                    </h4>
+                    <p className="text-[10.5px] leading-relaxed text-slateGray-700">
+                      {generalNarrative || 'Ananda menunjukkan kemajuan belajar yang positif selama periode ini.'}
                     </p>
                   </div>
-                  <div className="text-right bg-white px-3 py-1.5 rounded border border-slateGray-200">
-                    <span className="text-[9px] text-slateGray-500 uppercase block font-semibold">Periode</span>
-                    <span className="text-xs font-bold text-navyInk-800">{monthName}</span>
-                  </div>
-                </div>
 
-                {/* Student Profile Metadata Box */}
-                <div className="rounded-lg border border-slateGray-200 bg-white p-3.5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px]">
-                  <div>
-                    <span className="text-slateGray-400 text-[10px] block">Nama Siswa:</span>
-                    <strong className="text-navyInk-800 block text-xs">{selectedStudent?.full_name}</strong>
-                    <span className="text-slateGray-500 text-[10px]">NIS: {selectedStudent?.student_code}</span>
-                  </div>
-                  <div>
-                    <span className="text-slateGray-400 text-[10px] block">Jenjang Usia:</span>
-                    <strong className="text-slateGray-700 block text-xs">{selectedStudent?.education_level}</strong>
-                    <span className="text-slateGray-500 text-[10px]">Les Privat</span>
-                  </div>
-                  <div>
-                    <span className="text-slateGray-400 text-[10px] block">Wali Murid:</span>
-                    <strong className="text-slateGray-700 block text-xs">{selectedStudent?.parent?.full_name || 'Ayah/Bunda'}</strong>
-                    <span className="text-slateGray-500 text-[10px]">{selectedStudent?.parent?.whatsapp_number}</span>
-                  </div>
-                  <div>
-                    <span className="text-slateGray-400 text-[10px] block">Tutor & Kehadiran:</span>
-                    <strong className="text-slateGray-700 block text-xs">{currentTutor?.full_name || 'Tutor Syafa'}</strong>
-                    <span className="text-deepSage font-semibold text-[10px]">{studentMonthSessions.length || 8} Sesi (100% Hadir)</span>
-                  </div>
-                </div>
-
-                {/* Narasi Preview */}
-                <div className="rounded-lg border border-slateGray-200 p-4 space-y-2 bg-slateGray-50/50">
-                  <h4 className="font-bold text-xs text-navyInk-800 flex items-center gap-1.5">
-                    <span>I. Ringkasan & Narasi Perkembangan Belajar Ananda</span>
-                  </h4>
-                  <div className="border-l-2 border-navyInk-700 pl-3 py-1 text-[11px] leading-relaxed text-slateGray-700 italic">
-                    "{generalNarrative || 'Ananda menunjukkan kemajuan belajar yang membanggakan di setiap pertemuan...'}"
-                  </div>
-                </div>
-
-                {/* Rubrik Legend for Parents */}
-                <div className="p-3.5 rounded-lg border border-slateGray-200 bg-white text-[10px] space-y-2">
-                  <span className="font-bold text-navyInk-800 block uppercase tracking-wider">
-                    Panduan Skala Capaian untuk Orang Tua:
-                  </span>
-                  <div className="grid grid-cols-2 gap-2 text-[10px]">
-                    <div className="p-2 rounded border border-slateGray-200 bg-slateGray-50">
-                      <strong className="text-navyInk-800">[ BSB ] ★★★★</strong>: Berkembang Sangat Baik (Mandiri & Percaya Diri)
-                    </div>
-                    <div className="p-2 rounded border border-slateGray-200 bg-slateGray-50">
-                      <strong className="text-navyInk-800">[ BSH ] ★★★☆</strong>: Berkembang Sesuai Harapan (Tuntas Standar Usia)
-                    </div>
-                    <div className="p-2 rounded border border-slateGray-200 bg-slateGray-50">
-                      <strong className="text-slateGray-700">[ MB ] ★★☆☆</strong>: Mulai Berkembang (Perlu Stimulasi Tutor)
-                    </div>
-                    <div className="p-2 rounded border border-slateGray-200 bg-slateGray-50">
-                      <strong className="text-slateGray-700">[ BB ] ★☆☆☆</strong>: Belum Berkembang (Pengenalan Konsep Awal)
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* HALAMAN 2 PREVIEW: 3 PILAR CALISTUNG */}
-            {previewPage === 2 && (
-              <div className="space-y-4 animate-in fade-in duration-200 text-xs">
-                <div className="flex items-center justify-between border-b border-slateGray-200 pb-2">
-                  <h4 className="font-bold text-xs text-navyInk-800 uppercase tracking-wider">
-                    II. Lembar Capaian Tiga Pilar Calistung ({monthName})
-                  </h4>
-                  <span className="text-[10px] text-slateGray-500 font-mono">Tabel Evaluasi Rubrik</span>
-                </div>
-
-                {/* Pilar Membaca */}
-                <div className="rounded-lg border border-slateGray-200 overflow-hidden">
-                  <div className="bg-slateGray-100 border-b border-slateGray-200 px-3 py-1.5 font-bold text-xs text-navyInk-800 flex justify-between items-center">
-                    <span>A. Aspek Literasi & Membaca Fonik</span>
-                    <span className="text-[10px] font-bold text-navyInk-700">Capaian: BSB</span>
-                  </div>
-                  <div className="p-3 bg-white divide-y divide-slateGray-100 text-[11px] space-y-1.5">
-                    <div className="flex justify-between items-center py-1">
-                      <span className="text-slateGray-700">1. Mengenal simbol dan bunyi huruf alfabet A-Z</span>
-                      <strong className="text-navyInk-700 font-mono">★★★★ BSB</strong>
-                    </div>
-                    <div className="flex justify-between items-center py-1">
-                      <span className="text-slateGray-700">2. Melafalkan bunyi suku kata terbuka secara lancar</span>
-                      <strong className="text-navyInk-700 font-mono">★★★★ BSB</strong>
-                    </div>
-                    <div className="flex justify-between items-center py-1">
-                      <span className="text-slateGray-700">3. Membaca kalimat sederhana dengan intonasi wajar</span>
-                      <strong className="text-slateGray-600 font-mono">★★★☆ BSH</strong>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Pilar Menulis */}
-                <div className="rounded-lg border border-slateGray-200 overflow-hidden">
-                  <div className="bg-slateGray-100 border-b border-slateGray-200 px-3 py-1.5 font-bold text-xs text-navyInk-800 flex justify-between items-center">
-                    <span>B. Aspek Motorik Halus & Menulis Rapi</span>
-                    <span className="text-[10px] font-bold text-navyInk-700">Capaian: BSH</span>
-                  </div>
-                  <div className="p-3 bg-white divide-y divide-slateGray-100 text-[11px] space-y-1.5">
-                    <div className="flex justify-between items-center py-1">
-                      <span className="text-slateGray-700">1. Posisi memegang pensil (tripod grip) dengan nyaman</span>
-                      <strong className="text-slateGray-600 font-mono">★★★☆ BSH</strong>
-                    </div>
-                    <div className="flex justify-between items-center py-1">
-                      <span className="text-slateGray-700">2. Menyalin kata pendek pada buku bergaris secara rapi</span>
-                      <strong className="text-slateGray-600 font-mono">★★★☆ BSH</strong>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Pilar Berhitung */}
-                <div className="rounded-lg border border-slateGray-200 overflow-hidden">
-                  <div className="bg-slateGray-100 border-b border-slateGray-200 px-3 py-1.5 font-bold text-xs text-navyInk-800 flex justify-between items-center">
-                    <span>C. Aspek Logika Bilangan & Berhitung</span>
-                    <span className="text-[10px] font-bold text-navyInk-700">Capaian: BSB</span>
-                  </div>
-                  <div className="p-3 bg-white divide-y divide-slateGray-100 text-[11px] space-y-1.5">
-                    <div className="flex justify-between items-center py-1">
-                      <span className="text-slateGray-700">1. Mengenal simbol angka dan konsep perbandingan jumlah</span>
-                      <strong className="text-navyInk-700 font-mono">★★★★ BSB</strong>
-                    </div>
-                    <div className="flex justify-between items-center py-1">
-                      <span className="text-slateGray-700">2. Menghitung kuantitas benda konkret & penjumlahan dasar</span>
-                      <strong className="text-navyInk-700 font-mono">★★★★ BSB</strong>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* HALAMAN 3 PREVIEW: REKOMENDASI & PENGESAHAN */}
-            {previewPage === 3 && (
-              <div className="space-y-4 animate-in fade-in duration-200 text-xs">
-                <div className="flex items-center justify-between border-b border-slateGray-200 pb-2">
-                  <h4 className="font-bold text-xs text-navyInk-800 uppercase tracking-wider">
-                    III. Rekomendasi di Rumah, Stempel & Pengesahan
-                  </h4>
-                  <span className="text-[10px] text-slateGray-500 font-mono">Lembar Pengesahan</span>
-                </div>
-
-                <div className="p-3 rounded-lg border border-slateGray-200 bg-slateGray-50 text-[11px]">
-                  <strong className="text-navyInk-800 block mb-1">Karakter & Sikap Unggul Ananda:</strong>
-                  <p className="text-slateGray-700 leading-relaxed">{studentStrengths}</p>
-                </div>
-
-                <div className="p-3 rounded-lg border border-slateGray-200 bg-slateGray-50 text-[11px]">
-                  <strong className="text-navyInk-800 block mb-1">Fokus yang Terus Dilatih Bersama:</strong>
-                  <p className="text-slateGray-700 leading-relaxed">{focusAreas}</p>
-                </div>
-
-                <div className="p-3 rounded-lg border border-slateGray-200 bg-slateGray-50 text-[11px]">
-                  <strong className="text-navyInk-800 block mb-1">Ide Stimulasi Santai di Rumah (10 Menit):</strong>
-                  <p className="text-slateGray-700 whitespace-pre-line leading-relaxed">{homeTips}</p>
-                </div>
-
-                <div className="p-3 rounded-lg border border-slateGray-200 bg-slateGray-50 text-[11px]">
-                  <strong className="text-navyInk-800 block mb-1">Target Pembelajaran Bulan Depan:</strong>
-                  <p className="text-slateGray-700 leading-relaxed">{nextTargets}</p>
-                </div>
-
-                {/* Stempel & Tanda Tangan Resmi */}
-                <div className="pt-4 border-t border-slateGray-200 flex items-center justify-between text-[11px]">
-                  <div className="text-center w-36">
-                    <p className="text-slateGray-500 text-[10px]">Wali Murid,</p>
-                    <div className="h-12 flex items-center justify-center my-1">
-                      <span className="text-[10px] text-slateGray-300 italic">( Tanda tangan fisik )</span>
-                    </div>
-                    <div className="border-b border-slateGray-300 w-32 mx-auto" />
-                    <p className="font-semibold text-slateGray-800 mt-1">( {selectedStudent?.parent?.full_name || 'Ayah / Bunda'} )</p>
-                  </div>
-
-                  {/* Stamp Center */}
-                  <div
-                    className="flex flex-col items-center justify-center cursor-pointer group"
-                    onClick={() => {
-                      setSignStampInitialTab('stamp');
-                      setIsSignStampModalOpen(true);
-                    }}
-                    title="Klik untuk upload / ubah Cap Bougenville Course"
-                  >
-                    {courseStamp ? (
-                      <div className="w-16 h-16 flex items-center justify-center rotate-[-4deg] group-hover:scale-105 transition-transform">
-                        <img src={courseStamp} alt="Cap Bougenville Course" className="max-h-full max-w-full object-contain" />
+                  {/* 2x2 Rubric Legend */}
+                  <div className="p-3 rounded-lg border border-slateGray-200 bg-amber-50/30 text-[10px] space-y-2">
+                    <span className="font-bold text-navyInk-800 block">
+                      Panduan Skala Capaian Pembelajaran (Kurikulum Calistung):
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div className="flex items-start gap-1.5">
+                        <strong className="text-emerald-800 font-mono shrink-0">[BSB]</strong>
+                        <span>
+                          <strong className="text-slateGray-800">Berkembang Sangat Baik</strong> — Mandiri & percaya diri
+                        </span>
                       </div>
-                    ) : (
-                      <div className="w-16 h-16 rounded-full border-2 border-navyInk-700 text-navyInk-700 flex flex-col items-center justify-center text-[7px] font-bold p-1 text-center rotate-[-4deg] group-hover:border-navyInk-500 transition-colors shadow-xs">
-                        <span>BOUGENVILLE</span>
-                        <span className="text-[6px] tracking-wider text-softCoral-500 font-extrabold my-0.5">TERVERIFIKASI</span>
-                        <span>COURSE</span>
+                      <div className="flex items-start gap-1.5">
+                        <strong className="text-blue-800 font-mono shrink-0">[BSH]</strong>
+                        <span>
+                          <strong className="text-slateGray-800">Berkembang Sesuai Harapan</strong> — Tuntas sesuai usia
+                        </span>
                       </div>
-                    )}
-                    <span className="text-[9px] text-slateGray-400 group-hover:text-navyInk-700 mt-1 transition-colors font-medium">
-                      {courseStamp ? 'Cap Kustom (Ubah)' : 'Cap Standar (Upload)'}
+                      <div className="flex items-start gap-1.5">
+                        <strong className="text-amber-700 font-mono shrink-0">[MB]</strong>
+                        <span>
+                          <strong className="text-slateGray-800">Mulai Berkembang</strong> — Perlu stimulasi bertahap
+                        </span>
+                      </div>
+                      <div className="flex items-start gap-1.5">
+                        <strong className="text-rose-700 font-mono shrink-0">[BB]</strong>
+                        <span>
+                          <strong className="text-slateGray-800">Belum Berkembang</strong> — Latihan santai berulang
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* HALAMAN 2 PREVIEW: 3 PILAR CALISTUNG (REAL DATA) */}
+              {previewPage === 2 && (
+                <div className="space-y-4 animate-in fade-in duration-200 text-xs">
+                  <div className="flex items-center justify-between border-b border-slateGray-200 pb-2">
+                    <div>
+                      <h4 className="font-bold text-sm text-navyInk-800">
+                        Detail Capaian Tiga Pilar Calistung
+                      </h4>
+                      <p className="text-[10px] text-slateGray-500">
+                        Evaluasi formatif berdasarkan observasi langsung selama periode {monthName}.
+                      </p>
+                    </div>
+                    <span className="text-[10px] text-slateGray-400 font-mono">
+                      {reportSummary.completedSessions} Sesi
                     </span>
                   </div>
 
-                  {/* Tutor Signature */}
-                  <div
-                    className="text-center w-36 cursor-pointer group"
-                    onClick={() => {
-                      setSignStampInitialTab('signature');
-                      setIsSignStampModalOpen(true);
-                    }}
-                    title="Klik untuk upload / goreskan tanda tangan tutor"
-                  >
-                    <p className="text-slateGray-500 text-[10px]">Tutor Pembimbing,</p>
-                    <div className="h-12 flex items-center justify-center relative my-1">
-                      {tutorSignature ? (
-                        <img
-                          src={tutorSignature}
-                          alt="Tanda Tangan Tutor"
-                          className="max-h-12 max-w-full object-contain group-hover:scale-105 transition-transform"
-                        />
+                  {(
+                    [
+                      {
+                        cat: 'membaca',
+                        title: 'A. Aspek Literasi & Membaca Fonik',
+                        headerCls: 'bg-navyInk-700 text-white',
+                      },
+                      {
+                        cat: 'menulis',
+                        title: 'B. Aspek Motorik Halus & Menulis Rapi',
+                        headerCls: 'bg-cyan-800 text-white',
+                      },
+                      {
+                        cat: 'berhitung',
+                        title: 'C. Aspek Logika Angka & Berhitung',
+                        headerCls: 'bg-emerald-800 text-white',
+                      },
+                    ] as const
+                  ).map((section) => {
+                    const rows = reportSummary.rowsByCategory[section.cat];
+                    return (
+                      <div key={section.cat} className="rounded-lg border border-slateGray-200 overflow-hidden">
+                        <table className="w-full text-left border-collapse text-[10.5px]">
+                          <thead>
+                            <tr className={section.headerCls}>
+                              <th className="px-2.5 py-1.5 w-8 text-center font-bold">No</th>
+                              <th className="px-2.5 py-1.5 font-bold">{section.title}</th>
+                              <th className="px-2.5 py-1.5 w-32 text-center font-bold">Capaian</th>
+                              <th className="px-2.5 py-1.5 font-bold hidden sm:table-cell">Catatan Observasi</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slateGray-100 bg-white">
+                            {rows.map((row) => {
+                              const cfg = ASSESSMENT_CONFIG[row.level];
+                              return (
+                                <tr key={row.id} className="hover:bg-slateGray-50/70">
+                                  <td className="px-2.5 py-1.5 text-center text-slateGray-500 font-mono">
+                                    {row.index}
+                                  </td>
+                                  <td className="px-2.5 py-1.5 font-semibold text-navyInk-800">
+                                    {row.name}
+                                    <span className="block sm:hidden text-[9.5px] font-normal text-slateGray-500 mt-0.5">
+                                      {row.evidence}
+                                    </span>
+                                  </td>
+                                  <td className="px-2.5 py-1.5 text-center">
+                                    <span
+                                      className={`inline-block px-2 py-0.5 rounded text-[9.5px] font-bold border ${cfg.bg} ${cfg.color} ${cfg.border}`}
+                                    >
+                                      {row.level === 'UNASSESSED' ? 'Belum Dinilai' : row.level}
+                                    </span>
+                                  </td>
+                                  <td className="px-2.5 py-1.5 text-slateGray-600 hidden sm:table-cell">
+                                    {row.evidence}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* HALAMAN 3 PREVIEW: REKOMENDASI & PENGESAHAN */}
+              {previewPage === 3 && (
+                <div className="space-y-3.5 animate-in fade-in duration-200 text-xs">
+                  <div className="border-b border-slateGray-200 pb-2">
+                    <h4 className="font-bold text-sm text-navyInk-800">
+                      Catatan Tutor & Panduan Pendampingan di Rumah
+                    </h4>
+                    <p className="text-[10px] text-slateGray-500">
+                      Sinergi bimbingan antara tutor les dan keluarga untuk mengoptimalkan potensi ananda.
+                    </p>
+                  </div>
+
+                  <div className="p-3 rounded-lg border border-slateGray-200 border-l-4 border-l-emerald-700 bg-emerald-50/50 text-[11px]">
+                    <strong className="text-emerald-900 block mb-1">
+                      1. Karakter & Hal yang Sudah Dikuasai Ananda
+                    </strong>
+                    <p className="text-slateGray-700 leading-relaxed">{studentStrengths}</p>
+                  </div>
+
+                  <div className="p-3 rounded-lg border border-slateGray-200 border-l-4 border-l-amber-600 bg-amber-50/50 text-[11px]">
+                    <strong className="text-navyInk-800 block mb-1">
+                      2. Kemampuan yang Terus Dilatih Bersama
+                    </strong>
+                    <p className="text-slateGray-700 leading-relaxed">{focusAreas}</p>
+                  </div>
+
+                  <div className="p-3 rounded-lg border border-slateGray-200 border-l-4 border-l-cyan-700 bg-blue-50/50 text-[11px]">
+                    <strong className="text-navyInk-800 block mb-1">
+                      3. Ide Aktivitas Menyenangkan di Rumah (10–15 Menit/Hari)
+                    </strong>
+                    <p className="text-slateGray-700 whitespace-pre-line leading-relaxed">{homeTips}</p>
+                  </div>
+
+                  <div className="p-3 rounded-lg border border-slateGray-200 border-l-4 border-l-navyInk-700 bg-white text-[11px]">
+                    <strong className="text-navyInk-800 block mb-1">
+                      4. Target Pembelajaran Bulan Berikutnya
+                    </strong>
+                    <p className="text-slateGray-700 leading-relaxed">{nextTargets}</p>
+                  </div>
+
+                  <p className="text-center italic text-[10px] text-slateGray-400 pt-2">
+                    "Setiap pencapaian ananda adalah buah dari ketekunan dan kasih sayang keluarga. Bougenville Course bangga bertumbuh bersama ananda."
+                  </p>
+
+                  {/* Stempel & Tanda Tangan Resmi */}
+                  <div className="pt-3 border-t border-slateGray-200 grid grid-cols-3 items-end gap-2 text-[10.5px]">
+                    <div className="text-center">
+                      <p className="text-slateGray-500 text-[9.5px]">Mengetahui,</p>
+                      <p className="font-bold text-navyInk-800 text-[10px]">Orang Tua / Wali Siswa</p>
+                      <div className="h-12 flex items-center justify-center my-1">
+                        <span className="text-[9.5px] text-slateGray-300 italic">( Tanda tangan fisik )</span>
+                      </div>
+                      <div className="border-b border-slateGray-300 w-32 mx-auto" />
+                      <p className="font-medium text-slateGray-700 mt-1 text-[10px]">
+                        ( {selectedStudent?.parent?.full_name || 'Ayah / Bunda'} )
+                      </p>
+                    </div>
+
+                    {/* Stamp Center */}
+                    <div
+                      className="flex flex-col items-center justify-center cursor-pointer group pb-1"
+                      onClick={() => {
+                        setSignStampInitialTab('stamp');
+                        setIsSignStampModalOpen(true);
+                      }}
+                      title="Klik untuk upload / ubah Cap Bougenville Course"
+                    >
+                      {courseStamp ? (
+                        <div className="w-16 h-16 flex items-center justify-center rotate-[-4deg] group-hover:scale-105 transition-transform">
+                          <img src={courseStamp} alt="Cap Bougenville Course" className="max-h-full max-w-full object-contain" />
+                        </div>
                       ) : (
-                        <div className="border border-dashed border-slateGray-300 rounded px-2 py-1 text-[9px] text-slateGray-400 group-hover:border-navyInk-400 group-hover:text-navyInk-600 transition-colors flex items-center gap-1">
-                          <FileSignature className="w-3 h-3" />
-                          <span>Upload TTD</span>
+                        <div className="w-16 h-16 rounded-full border-2 border-navyInk-700 text-navyInk-700 flex flex-col items-center justify-center text-[7px] font-bold p-1 text-center rotate-[-4deg] group-hover:border-navyInk-500 transition-colors shadow-xs">
+                          <span>BOUGENVILLE</span>
+                          <span className="text-[5.5px] tracking-wider text-softCoral-500 font-extrabold my-0.5">
+                            TERVERIFIKASI
+                          </span>
+                          <span>RAPOR BULANAN</span>
                         </div>
                       )}
+                      <span className="text-[9px] text-slateGray-400 group-hover:text-navyInk-700 mt-1 transition-colors font-medium">
+                        {courseStamp ? 'Cap Kustom (Ubah)' : 'Cap Standar (Upload)'}
+                      </span>
                     </div>
-                    <div className="border-b border-slateGray-300 w-32 mx-auto" />
-                    <p className="font-semibold text-navyInk-800 mt-1">( {currentTutor?.full_name || 'Tutor Bougenville'} )</p>
+
+                    {/* Tutor Signature */}
+                    <div
+                      className="text-center cursor-pointer group"
+                      onClick={() => {
+                        setSignStampInitialTab('signature');
+                        setIsSignStampModalOpen(true);
+                      }}
+                      title="Klik untuk upload / goreskan tanda tangan tutor"
+                    >
+                      <p className="text-slateGray-500 text-[9.5px]">Diterbitkan: {generatedDateLabel}</p>
+                      <p className="font-bold text-navyInk-800 text-[10px]">Tutor Pembimbing</p>
+                      <div className="h-12 flex items-center justify-center relative my-1">
+                        {tutorSignature ? (
+                          <img
+                            src={tutorSignature}
+                            alt="Tanda Tangan Tutor"
+                            className="max-h-12 max-w-full object-contain group-hover:scale-105 transition-transform"
+                          />
+                        ) : (
+                          <div className="border border-dashed border-slateGray-300 rounded px-2 py-1 text-[9px] text-slateGray-400 group-hover:border-navyInk-400 group-hover:text-navyInk-600 transition-colors flex items-center gap-1">
+                            <FileSignature className="w-3 h-3" />
+                            <span>Upload TTD</span>
+                          </div>
+                        )}
+                      </div>
+                      <div className="border-b border-slateGray-300 w-32 mx-auto" />
+                      <p className="font-semibold text-navyInk-800 mt-1 text-[10px]">
+                        {currentTutor?.full_name || 'Tutor Bougenville'}
+                      </p>
+                    </div>
                   </div>
                 </div>
+              )}
+
+              {/* Consistent Document Running Footer */}
+              <div className="pt-3 border-t border-slateGray-200 flex items-center justify-between text-[9.5px] text-slateGray-400">
+                <span>
+                  Rapor Belajar • {selectedStudent?.full_name || 'Siswa'} ({monthName}) • Bougenville Course
+                </span>
+                <span className="font-bold text-navyInk-700">Halaman {previewPage} dari 3</span>
               </div>
-            )}
+            </div>
           </div>
         </div>
       </div>
