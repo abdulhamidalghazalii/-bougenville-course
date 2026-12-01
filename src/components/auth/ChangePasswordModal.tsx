@@ -49,7 +49,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
     onClose();
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
     setSuccessMessage('');
@@ -81,18 +81,26 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
 
     setIsSubmitting(true);
 
-    const result = store.changePassword(userId, currentPassword, newPassword);
+    try {
+      await store.syncFromSupabase();
+      const result = store.changePassword(userId, currentPassword, newPassword);
 
-    if (result.success) {
-      setSuccessMessage(result.message);
-      setTimeout(() => {
-        handleClose();
-      }, 2000);
-    } else {
-      setErrorMessage(result.message);
+      if (result.success) {
+        const syncRes = await store.syncAccountsToCloud();
+        if (syncRes.ok) {
+          setSuccessMessage(result.message);
+        } else {
+          setSuccessMessage(`${result.message} (Peringatan: sinkronisasi cloud tertunda: ${syncRes.error})`);
+        }
+        setTimeout(() => {
+          handleClose();
+        }, 2000);
+      } else {
+        setErrorMessage(result.message);
+      }
+    } finally {
+      setIsSubmitting(false);
     }
-
-    setIsSubmitting(false);
   };
 
   return (

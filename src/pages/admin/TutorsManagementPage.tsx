@@ -40,6 +40,7 @@ export const TutorsManagementPage: React.FC = () => {
   const [password, setPassword] = useState('Syafa123!');
   const [newPassword, setNewPassword] = useState('');
   const [formError, setFormError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   const showToast = (text: string, type: 'success' | 'error' = 'success') => {
@@ -85,22 +86,30 @@ export const TutorsManagementPage: React.FC = () => {
       return;
     }
 
-    const res = store.createTutor({
-      full_name: fullName.trim(),
-      email: email.trim(),
-      phone: phone.trim(),
-      password: password,
-    });
+    setIsSubmitting(true);
+    try {
+      // Tarik daftar akun terbaru dulu agar tidak menimpa perubahan dari device lain
+      await store.syncFromSupabase();
 
-    if (res.success) {
-      setIsCreateOpen(false);
-      setFullName('');
-      setEmail('');
-      setPhone('');
-      setPassword('Syafa123!');
-      await syncAccountsWithFeedback(res.message);
-    } else {
-      setFormError(res.message);
+      const res = store.createTutor({
+        full_name: fullName.trim(),
+        email: email.trim(),
+        phone: phone.trim(),
+        password: password,
+      });
+
+      if (res.success) {
+        setIsCreateOpen(false);
+        setFullName('');
+        setEmail('');
+        setPhone('');
+        setPassword('Syafa123!');
+        await syncAccountsWithFeedback(res.message);
+      } else {
+        setFormError(res.message);
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -421,10 +430,10 @@ export const TutorsManagementPage: React.FC = () => {
           </div>
 
           <div className="flex justify-end gap-3 pt-3 border-t border-slateNavy-100">
-            <Button variant="outline" type="button" onClick={() => setIsCreateOpen(false)}>
+            <Button variant="outline" type="button" onClick={() => setIsCreateOpen(false)} disabled={isSubmitting}>
               Batal
             </Button>
-            <Button variant="primary" type="submit">
+            <Button variant="primary" type="submit" isLoading={isSubmitting}>
               Simpan & Daftarkan Tutor
             </Button>
           </div>
