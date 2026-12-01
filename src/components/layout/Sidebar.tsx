@@ -34,7 +34,7 @@ export const Sidebar: React.FC = () => {
 
   const adminNavItems = [
     { to: '/admin', label: 'Dashboard Akun', icon: LayoutDashboard, end: true },
-    { to: '/admin/tutors', label: 'Kelola Akun Tutor', icon: UserCog },
+    { to: '/admin/tutors', label: 'Akun Tutor & Ortu', icon: UserCog },
     { to: '/admin/audit', label: 'Log Aktivitas Akun', icon: History },
   ];
 

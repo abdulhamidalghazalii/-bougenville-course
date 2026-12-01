@@ -27,7 +27,7 @@ export const BottomNav: React.FC = () => {
 
   const adminItems = [
     { to: '/admin', label: 'Dashboard', icon: LayoutDashboard, end: true },
-    { to: '/admin/tutors', label: 'Akun Tutor', icon: UserCog },
+    { to: '/admin/tutors', label: 'Akun', icon: UserCog },
     { to: '/admin/audit', label: 'Audit Log', icon: History },
   ];
 

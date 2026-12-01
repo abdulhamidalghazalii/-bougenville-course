@@ -1102,6 +1102,28 @@ class AppStore {
   }
 
   // PARENT ACCOUNT MANAGEMENT (Tutor / Admin)
+  getAdminParentLinks(): Array<{
+    parent: Parent;
+    studentNames: string[];
+    tutorName: string;
+    account?: Profile;
+  }> {
+    if (this.currentUser?.role !== 'admin') return [];
+    return this.parents.map((parent) => {
+      const linkedStudents = this.students.filter(
+        (s) => s.parent?.id === parent.id || s.parent_link?.parent_id === parent.id
+      );
+      const tutorAcc = this.accounts.find((a) => a.id === parent.tutor_id);
+      const account = this.getParentAccountByParentId(parent.id);
+      return {
+        parent,
+        studentNames: linkedStudents.map((s) => `${s.full_name} (${s.education_level})`),
+        tutorName: tutorAcc?.full_name || 'Tutor',
+        account,
+      };
+    });
+  }
+
   getParentAccountByParentId(parentId: string): Profile | undefined {
     const acc = this.accounts.find((a) => a.role === 'parent' && a.linked_parent_id === parentId);
     if (!acc) return undefined;

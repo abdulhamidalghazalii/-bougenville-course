@@ -154,6 +154,20 @@ try {
   assert.equal(updatedSch?.start_at, '2026-12-04T15:30:00+07:00');
   assert.equal(updatedSch?.reschedule_request?.status, 'approved');
 
+  // 4. Admin can view parent links & update/reset parent account
+  appStore.logout();
+  const adminLogin = appStore.login('admin@bougenvillecourse.id', 'admin123');
+  assert.equal(adminLogin.success, true, 'Admin should login');
+  const adminLinks = appStore.getAdminParentLinks();
+  assert.equal(adminLinks.length, 1, 'Admin should see 1 parent link');
+  assert.equal(adminLinks[0].account?.email, 'bunda.sari@example.com');
+  const adminUpdateRes = appStore.upsertParentAccount({
+    parent_id: student.parent.id,
+    email: 'bunda.sari@example.com',
+    password: 'newpassword123',
+  });
+  assert.equal(adminUpdateRes.success, true, 'Admin should update parent account');
+
   console.log('ALL_PARENT_PORTAL_CHECKS_PASSED');
 } finally {
   rmSync(outDir, { recursive: true, force: true });
