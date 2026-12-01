@@ -44,9 +44,11 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ allowedRole }) =
     );
   }
 
-  // 3. Role mismatch (Admin trying to open tutor page, or Tutor trying to open admin page)
+  // 3. Role mismatch
   if (allowedRole && currentUser.role !== allowedRole) {
-    return <Navigate to={currentUser.role === 'admin' ? '/admin' : '/tutor'} replace />;
+    const fallback =
+      currentUser.role === 'admin' ? '/admin' : currentUser.role === 'parent' ? '/parent' : '/tutor';
+    return <Navigate to={fallback} replace />;
   }
 
   return <Outlet />;

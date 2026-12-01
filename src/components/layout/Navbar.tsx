@@ -10,6 +10,7 @@ import {
   Cloud,
   CloudOff,
   RefreshCw,
+  Users,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { ChangePasswordModal } from '../auth/ChangePasswordModal';
@@ -22,6 +23,9 @@ export const Navbar: React.FC = () => {
 
   const currentUser = store.currentUser;
   const isAdmin = currentUser?.role === 'admin';
+  const isParent = currentUser?.role === 'parent';
+  const roleLabel = isAdmin ? 'Administrator' : isParent ? 'Orang Tua / Wali' : 'Tutor';
+  const homeRoute = isAdmin ? '/admin' : isParent ? '/parent' : '/tutor';
 
   const handleLogout = () => {
     store.logout();
@@ -35,7 +39,7 @@ export const Navbar: React.FC = () => {
           {/* Brand Logo */}
           <div
             className="flex items-center gap-3 cursor-pointer"
-            onClick={() => navigate(isAdmin ? '/admin' : '/tutor')}
+            onClick={() => navigate(homeRoute)}
           >
             <div className="w-10 h-10 rounded-xl bg-navyInk-700 shadow-subtle flex items-center justify-center text-white">
               <GraduationCap className="w-5 h-5 text-softBlue-100" />
@@ -94,10 +98,18 @@ export const Navbar: React.FC = () => {
 
             {/* Current Role Badge */}
             <Badge
-              variant={isAdmin ? 'purple' : 'blue'}
-              icon={isAdmin ? <ShieldCheck className="w-3.5 h-3.5" /> : <GraduationCap className="w-3.5 h-3.5" />}
+              variant={isAdmin ? 'purple' : isParent ? 'green' : 'blue'}
+              icon={
+                isAdmin ? (
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                ) : isParent ? (
+                  <Users className="w-3.5 h-3.5" />
+                ) : (
+                  <GraduationCap className="w-3.5 h-3.5" />
+                )
+              }
             >
-              {isAdmin ? 'Administrator' : 'Tutor'}
+              {roleLabel}
             </Badge>
 
             {/* Profile Dropdown */}
@@ -123,7 +135,7 @@ export const Navbar: React.FC = () => {
                     <p className="text-xs font-bold text-navyInk-700">{currentUser?.full_name}</p>
                     <p className="text-[11px] text-slateGray-500 truncate">{currentUser?.email}</p>
                     <span className="inline-block mt-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-softBlue text-navyInk-700">
-                      Role: {isAdmin ? 'Administrator' : 'Tutor'}
+                      Role: {roleLabel}
                     </span>
                   </div>
 

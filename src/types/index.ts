@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'tutor';
+export type UserRole = 'admin' | 'tutor' | 'parent';
 
 export interface Profile {
   id: string;
@@ -6,6 +6,7 @@ export interface Profile {
   full_name: string;
   role: UserRole;
   phone?: string;
+  linked_parent_id?: string;
   is_active: boolean;
   last_sign_in_at?: string;
   created_at: string;
@@ -100,6 +101,19 @@ export interface StudentLearningTarget {
 
 export type ScheduleStatus = 'scheduled' | 'completed' | 'cancelled' | 'rescheduled';
 
+export interface RescheduleRequest {
+  id: string;
+  requested_by_id: string;
+  requested_by_name: string;
+  proposed_start_at: string;
+  proposed_end_at: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  tutor_response?: string;
+  requested_at: string;
+  responded_at?: string;
+}
+
 export interface Schedule {
   id: string;
   tutor_id: string;
@@ -110,9 +124,22 @@ export interface Schedule {
   location: string;
   status: ScheduleStatus;
   notes?: string;
+  reschedule_request?: RescheduleRequest;
   created_at?: string;
   student?: Student;
   program?: Program;
+  tutor?: Profile;
+}
+
+export interface TutorAvailabilitySlot {
+  id: string;
+  tutor_id: string;
+  day_of_week: 0 | 1 | 2 | 3 | 4 | 5 | 6; // 0 = Minggu, 1 = Senin ... 6 = Sabtu
+  start_time: string; // HH:mm
+  end_time: string;   // HH:mm
+  note?: string;
+  is_active: boolean;
+  updated_at?: string;
 }
 
 export type AttendanceStatus = 'present' | 'permission' | 'sick' | 'absent';

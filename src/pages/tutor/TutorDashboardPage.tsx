@@ -45,9 +45,11 @@ export const TutorDashboardPage: React.FC = () => {
 
   // 1. Jadwal terdekat (hari ini dan mendatang)
   const upcomingSchedules = mySchedules
-    .filter((sch) => sch.status === 'scheduled')
+    .filter((sch) => sch.status === 'scheduled' || sch.status === 'rescheduled')
     .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime())
     .slice(0, 4);
+
+  const pendingRescheduleCount = mySchedules.filter((sch) => sch.reschedule_request?.status === 'pending').length;
 
   // 2. Siswa yang perlu dievaluasi (belum ada sesi difinalisasi minggu ini atau memiliki catatan kendala)
   const studentsNeedingEvaluation = myStudents.filter((stu) => {
@@ -148,6 +150,21 @@ export const TutorDashboardPage: React.FC = () => {
           </Button>
         </div>
       </div>
+
+      {/* Pending Reschedule Alert */}
+      {pendingRescheduleCount > 0 && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900">
+          <div className="flex items-center gap-2.5">
+            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              Ada <strong>{pendingRescheduleCount} pengajuan reschedule jadwal</strong> dari orang tua siswa yang menunggu konfirmasi Anda.
+            </span>
+          </div>
+          <Button variant="primary" size="sm" onClick={() => navigate('/tutor/schedules')}>
+            Tinjau Pengajuan
+          </Button>
+        </div>
+      )}
 
       {/* 2. Measured Metric Indicators (Relevan, Sederhana, Tidak Berlebihan) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">

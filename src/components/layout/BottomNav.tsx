@@ -15,6 +15,7 @@ export const BottomNav: React.FC = () => {
   const store = useAppStore();
   const currentUser = store.currentUser;
   const isAdmin = currentUser?.role === 'admin';
+  const isParent = currentUser?.role === 'parent';
 
   const tutorItems = [
     { to: '/tutor', label: 'Home', icon: LayoutDashboard, end: true },
@@ -30,7 +31,14 @@ export const BottomNav: React.FC = () => {
     { to: '/admin/audit', label: 'Audit Log', icon: History },
   ];
 
-  const items = isAdmin ? adminItems : tutorItems;
+  const parentItems = [
+    { to: '/parent', label: 'Home', icon: LayoutDashboard, end: true },
+    { to: '/parent/sessions', label: 'Laporan', icon: BookOpenCheck },
+    { to: '/parent/schedules', label: 'Jadwal', icon: CalendarDays },
+    { to: '/parent/availability', label: 'Tutor', icon: Users },
+  ];
+
+  const items = isAdmin ? adminItems : isParent ? parentItems : tutorItems;
 
   return (
     <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slateGray-200 px-2 py-1.5 safe-area-pb shadow-lg">

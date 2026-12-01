@@ -20,12 +20,23 @@ import { MonitoringSessionsPage } from './pages/tutor/MonitoringSessionsPage';
 import { StudentProgressPage } from './pages/tutor/StudentProgressPage';
 import { ReportsPage } from './pages/tutor/ReportsPage';
 
+// Parent Pages
+import { ParentDashboardPage } from './pages/parent/ParentDashboardPage';
+import { ParentSessionsPage } from './pages/parent/ParentSessionsPage';
+import { ParentSchedulesPage } from './pages/parent/ParentSchedulesPage';
+import { ParentAvailabilityPage } from './pages/parent/ParentAvailabilityPage';
+
 export function App() {
   const store = useAppStore();
   const currentUser = store.currentUser;
 
   // Root redirect logic
-  const defaultHome = currentUser?.role === 'admin' ? '/admin' : '/tutor';
+  const defaultHome =
+    currentUser?.role === 'admin'
+      ? '/admin'
+      : currentUser?.role === 'parent'
+      ? '/parent'
+      : '/tutor';
 
   return (
     <BrowserRouter>
@@ -53,6 +64,16 @@ export function App() {
             <Route path="/tutor/sessions" element={<MonitoringSessionsPage />} />
             <Route path="/tutor/progress" element={<StudentProgressPage />} />
             <Route path="/tutor/reports" element={<ReportsPage />} />
+          </Route>
+        </Route>
+
+        {/* Protected Parent Routes */}
+        <Route element={<ProtectedRoute allowedRole="parent" />}>
+          <Route element={<AppLayout />}>
+            <Route path="/parent" element={<ParentDashboardPage />} />
+            <Route path="/parent/sessions" element={<ParentSessionsPage />} />
+            <Route path="/parent/schedules" element={<ParentSchedulesPage />} />
+            <Route path="/parent/availability" element={<ParentAvailabilityPage />} />
           </Route>
         </Route>
 

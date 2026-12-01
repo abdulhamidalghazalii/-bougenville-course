@@ -19,6 +19,8 @@ import {
   BookOpenCheck,
   Edit2,
   Trash2,
+  KeyRound,
+  EyeOff,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
@@ -50,6 +52,13 @@ export const StudentsPage: React.FC = () => {
 
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [deletingStudent, setDeletingStudent] = useState<Student | null>(null);
+
+  const [isParentAccountModalOpen, setIsParentAccountModalOpen] = useState(false);
+  const [parentAccountStudent, setParentAccountStudent] = useState<Student | null>(null);
+  const [parentAccountEmail, setParentAccountEmail] = useState('');
+  const [parentAccountPassword, setParentAccountPassword] = useState('');
+  const [showParentPass, setShowParentPass] = useState(false);
+  const [parentAccountError, setParentAccountError] = useState('');
 
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
@@ -207,6 +216,43 @@ export const StudentsPage: React.FC = () => {
       showToast(res.message, 'success');
     } else {
       showToast(res.message, 'error');
+    }
+  };
+
+  const handleOpenParentAccount = (student: Student) => {
+    const parentId = student.parent?.id || student.parent_link?.parent_id;
+    const existingAccount = parentId ? store.getParentAccountByParentId(parentId) : undefined;
+    setParentAccountStudent(student);
+    setParentAccountEmail(existingAccount?.email || student.parent?.email || '');
+    setParentAccountPassword('');
+    setShowParentPass(false);
+    setParentAccountError('');
+    setIsParentAccountModalOpen(true);
+  };
+
+  const handleSaveParentAccount = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!parentAccountStudent) return;
+    const parentId = parentAccountStudent.parent?.id || parentAccountStudent.parent_link?.parent_id;
+    if (!parentId) {
+      setParentAccountError('Data wali murid belum tersimpan pada siswa ini.');
+      return;
+    }
+
+    const res = store.upsertParentAccount({
+      parent_id: parentId,
+      email: parentAccountEmail,
+      password: parentAccountPassword || undefined,
+      full_name: parentAccountStudent.parent?.full_name,
+      phone: parentAccountStudent.parent?.whatsapp_number,
+    });
+
+    if (res.success) {
+      setIsParentAccountModalOpen(false);
+      setParentAccountStudent(null);
+      showToast(res.message, 'success');
+    } else {
+      setParentAccountError(res.message);
     }
   };
 
@@ -390,6 +436,31 @@ export const StudentsPage: React.FC = () => {
                             {student.parent.whatsapp_number}
                           </a>
                         )}
+                        {(() => {
+                          const pId = student.parent?.id || student.parent_link?.parent_id;
+                          const pAcc = pId ? store.getParentAccountByParentId(pId) : undefined;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenParentAccount(student)}
+                              className={`mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border transition-colors ${
+                                pAcc
+                                  ? pAcc.is_active
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                                    : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                                  : 'bg-slateGray-50 border-slateGray-200 text-slateGray-600 hover:bg-softBlue hover:text-navyInk-700'
+                              }`}
+                              title="Kelola akun login Portal Orang Tua"
+                            >
+                              <KeyRound className="w-2.5 h-2.5" />
+                              {pAcc
+                                ? pAcc.is_active
+                                  ? `Portal Ortu: ${pAcc.email}`
+                                  : 'Portal Ortu: Nonaktif'
+                                : 'Buat Akun Portal Ortu'}
+                            </button>
+                          );
+                        })()}
                       </td>
 
                       <td className="py-3.5 px-4 text-center whitespace-nowrap">
@@ -521,6 +592,15 @@ export const StudentsPage: React.FC = () => {
                       onClick={() => navigate(`/tutor/students/${student.id}`)}
                     >
                       Detail
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      leftIcon={<KeyRound className="w-3.5 h-3.5" />}
+                      onClick={() => handleOpenParentAccount(student)}
+                      title="Kelola Akun Portal Orang Tua"
+                    >
+                      Akun Ortu
                     </Button>
                     <Button
                       variant="outline"
@@ -880,6 +960,105 @@ export const StudentsPage: React.FC = () => {
             </button>
           </div>
         </div>
+      </Modal>
+
+      {/* Modal Akun Portal Orang Tua */}
+      <Modal
+        isOpen={isParentAccountModalOpen}
+        onClose={() => {
+          setIsParentAccountModalOpen(false);
+          setParentAccountStudent(null);
+        }}
+        title="Kelola Akun Portal Orang Tua"
+        description={`Berikan akses login bagi wali dari ${parentAccountStudent?.full_name || 'siswa'} untuk memantau perkembangan belajar anak.`}
+        maxWidth="md"
+      >
+        {(() => {
+          const pId = parentAccountStudent?.parent?.id || parentAccountStudent?.parent_link?.parent_id;
+          const existingAcc = pId ? store.getParentAccountByParentId(pId) : undefined;
+          return (
+            <form onSubmit={handleSaveParentAccount} className="space-y-4 text-xs">
+              {parentAccountError && (
+                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
+                  <span>{parentAccountError}</span>
+                </div>
+              )}
+
+              <div className="p-3 rounded-lg bg-slateGray-50 border border-slateGray-200 space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slateGray-500">Wali Murid:</span>
+                  <span className="font-bold text-navyInk-800">{parentAccountStudent?.parent?.full_name || '-'}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slateGray-500">Status Akun:</span>
+                  <span className={`font-bold ${existingAcc ? (existingAcc.is_active ? 'text-emerald-700' : 'text-rose-700') : 'text-amber-700'}`}>
+                    {existingAcc ? (existingAcc.is_active ? 'Aktif' : 'Dinonaktifkan') : 'Belum Dibuat'}
+                  </span>
+                </div>
+              </div>
+
+              <Input
+                label="Email Login Orang Tua *"
+                type="email"
+                placeholder="ortu.kenzo@gmail.com"
+                value={parentAccountEmail}
+                onChange={(e) => setParentAccountEmail(e.target.value)}
+                required
+              />
+
+              <Input
+                label={existingAcc ? 'Kata Sandi Baru (Kosongkan jika tidak diubah)' : 'Kata Sandi Login *'}
+                type={showParentPass ? 'text' : 'password'}
+                placeholder="Minimal 6 karakter"
+                value={parentAccountPassword}
+                onChange={(e) => setParentAccountPassword(e.target.value)}
+                required={!existingAcc}
+                rightElement={
+                  <button
+                    type="button"
+                    onClick={() => setShowParentPass((v) => !v)}
+                    className="text-slateGray-400 hover:text-navyInk-700"
+                  >
+                    {showParentPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                }
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slateGray-100">
+                {existingAcc && pId ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const res = store.toggleParentAccountActive(pId);
+                      showToast(res.message, res.success ? 'success' : 'error');
+                    }}
+                  >
+                    {existingAcc.is_active ? 'Nonaktifkan Akun' : 'Aktifkan Akun'}
+                  </Button>
+                ) : (
+                  <div />
+                )}
+
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    type="button"
+                    onClick={() => setIsParentAccountModalOpen(false)}
+                  >
+                    Batal
+                  </Button>
+                  <Button variant="primary" size="sm" type="submit">
+                    {existingAcc ? 'Perbarui Akun' : 'Buat Akun Ortu'}
+                  </Button>
+                </div>
+              </div>
+            </form>
+          );
+        })()}
       </Modal>
     </div>
   );

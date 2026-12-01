@@ -13,6 +13,7 @@ import {
   AuditLog,
   AssessmentLevel,
   StudentAssessment,
+  TutorAvailabilitySlot,
 } from '../types';
 import {
   MOCK_ADMIN,
@@ -77,6 +78,7 @@ const STORAGE_KEYS = {
   ATTENDANCES: 'syafa_prod_attendances',
   SESSIONS: 'syafa_prod_sessions',
   REPORTS: 'syafa_prod_reports',
+  TUTOR_AVAILABILITY: 'syafa_prod_tutor_availability',
   AUDIT_LOGS: 'syafa_prod_audit_logs',
   COURSE_STAMP: 'bougenville_course_stamp',
   TUTOR_SIGNATURE_PREFIX: 'bougenville_tutor_signature_',
@@ -113,6 +115,7 @@ class AppStore {
   attendances: Attendance[] = [];
   sessions: LearningSession[] = [];
   reports: LearningReport[] = [];
+  tutorAvailability: TutorAvailabilitySlot[] = [];
   auditLogs: AuditLog[] = [];
 
   constructor() {
@@ -228,6 +231,7 @@ class AppStore {
     this.attendances = loadData<Attendance[]>(STORAGE_KEYS.ATTENDANCES, []);
     this.sessions = loadData<LearningSession[]>(STORAGE_KEYS.SESSIONS, []);
     this.reports = loadData<LearningReport[]>(STORAGE_KEYS.REPORTS, []);
+    this.tutorAvailability = loadData<TutorAvailabilitySlot[]>(STORAGE_KEYS.TUTOR_AVAILABILITY, []);
     this.auditLogs = loadData<AuditLog[]>(STORAGE_KEYS.AUDIT_LOGS, []);
   }
 
@@ -301,6 +305,8 @@ class AppStore {
       this.sessions = val;
     } else if (key === STORAGE_KEYS.REPORTS && Array.isArray(val)) {
       this.reports = val;
+    } else if (key === STORAGE_KEYS.TUTOR_AVAILABILITY && Array.isArray(val)) {
+      this.tutorAvailability = val;
     } else if (key === STORAGE_KEYS.AUDIT_LOGS && Array.isArray(val)) {
       this.auditLogs = val;
     }
@@ -389,6 +395,7 @@ class AppStore {
       { key: STORAGE_KEYS.ATTENDANCES, data: this.attendances },
       { key: STORAGE_KEYS.SESSIONS, data: this.sessions },
       { key: STORAGE_KEYS.REPORTS, data: this.reports },
+      { key: STORAGE_KEYS.TUTOR_AVAILABILITY, data: this.tutorAvailability },
       { key: STORAGE_KEYS.AUDIT_LOGS, data: this.auditLogs },
     ];
     for (const item of items) {
@@ -655,17 +662,16 @@ class AppStore {
 
   // TUTOR METHODS: STUDENTS CRUD (Filtered by current logged-in tutor)
   getTutorStudents(): Student[] {
-    if (this.currentUser?.role === 'admin') {
-      // Per Section 4A: Admin must NOT see student operational data
+    if (this.currentUser?.role !== 'tutor') {
       return [];
     }
-    const currentTutorId = this.currentUser?.id;
+    const currentTutorId = this.currentUser.id;
     return this.students.filter((s) => s.tutor_id === currentTutorId);
   }
 
   getStudentById(id: string): Student | undefined {
-    if (this.currentUser?.role === 'admin') return undefined;
-    const currentTutorId = this.currentUser?.id;
+    if (this.currentUser?.role !== 'tutor') return undefined;
+    const currentTutorId = this.currentUser.id;
     return this.students.find((s) => s.id === id && s.tutor_id === currentTutorId);
   }
 
@@ -850,6 +856,11 @@ class AppStore {
       if (!otherChild) {
         this.parents = this.parents.filter((p) => p.id !== parentId);
         this.saveData(STORAGE_KEYS.PARENTS, this.parents);
+        const hadParentAccount = this.accounts.some((a) => a.role === 'parent' && a.linked_parent_id === parentId);
+        if (hadParentAccount) {
+          this.accounts = this.accounts.filter((a) => !(a.role === 'parent' && a.linked_parent_id === parentId));
+          this.saveData(STORAGE_KEYS.ACCOUNTS, this.accounts);
+        }
       }
     }
 
@@ -884,8 +895,8 @@ class AppStore {
 
   // SCHEDULES & ATTENDANCE
   getTutorSchedules(): Schedule[] {
-    if (this.currentUser?.role === 'admin') return [];
-    const currentTutorId = this.currentUser?.id;
+    if (this.currentUser?.role !== 'tutor') return [];
+    const currentTutorId = this.currentUser.id;
     return this.schedules
       .filter((s) => s.tutor_id === currentTutorId)
       .map((sch) => ({
@@ -969,8 +980,8 @@ class AppStore {
 
   // LEARNING SESSIONS & ASSESSMENTS
   getTutorSessions(): LearningSession[] {
-    if (this.currentUser?.role === 'admin') return [];
-    const currentTutorId = this.currentUser?.id;
+    if (this.currentUser?.role !== 'tutor') return [];
+    const currentTutorId = this.currentUser.id;
     return this.sessions
       .filter((s) => s.tutor_id === currentTutorId)
       .map((ses) => ({
@@ -1030,8 +1041,8 @@ class AppStore {
 
   // REPORTS & DELIVERY
   getTutorReports(): LearningReport[] {
-    if (this.currentUser?.role === 'admin') return [];
-    const currentTutorId = this.currentUser?.id;
+    if (this.currentUser?.role !== 'tutor') return [];
+    const currentTutorId = this.currentUser.id;
     return this.reports
       .filter((r) => r.tutor_id === currentTutorId)
       .map((r) => ({
@@ -1088,6 +1099,394 @@ class AppStore {
     this.saveData(STORAGE_KEYS.REPORTS, this.reports);
     this.logAudit('LOG_REPORT_DELIVERY', 'learning_report', report_id, { channel, status });
     this.notify();
+  }
+
+  // PARENT ACCOUNT MANAGEMENT (Tutor / Admin)
+  getParentAccountByParentId(parentId: string): Profile | undefined {
+    const acc = this.accounts.find((a) => a.role === 'parent' && a.linked_parent_id === parentId);
+    if (!acc) return undefined;
+    const { passwordHash, ...profile } = acc;
+    return profile;
+  }
+
+  upsertParentAccount(data: {
+    parent_id: string;
+    email: string;
+    password?: string;
+    full_name?: string;
+    phone?: string;
+    is_active?: boolean;
+  }): { success: boolean; message: string } {
+    if (this.currentUser?.role !== 'tutor' && this.currentUser?.role !== 'admin') {
+      return { success: false, message: 'Akses ditolak.' };
+    }
+
+    const cleanEmail = data.email.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      return { success: false, message: 'Masukkan alamat email orang tua yang valid.' };
+    }
+
+    const parentRecord = this.parents.find((p) => p.id === data.parent_id);
+    if (this.currentUser.role === 'tutor' && parentRecord && parentRecord.tutor_id !== this.currentUser.id) {
+      return { success: false, message: 'Akses ditolak: Wali bukan bimbingan Anda.' };
+    }
+
+    const existingForParent = this.accounts.find(
+      (a) => a.role === 'parent' && a.linked_parent_id === data.parent_id
+    );
+    const emailTaken = this.accounts.find(
+      (a) => a.email.toLowerCase() === cleanEmail && a.id !== existingForParent?.id
+    );
+    if (emailTaken) {
+      return { success: false, message: 'Email tersebut sudah digunakan oleh akun lain.' };
+    }
+
+    const now = new Date().toISOString();
+
+    if (existingForParent) {
+      if (data.password && data.password.length < 6) {
+        return { success: false, message: 'Kata sandi baru minimal 6 karakter.' };
+      }
+      this.accounts = this.accounts.map((a) =>
+        a.id === existingForParent.id
+          ? {
+              ...a,
+              email: cleanEmail,
+              full_name: data.full_name?.trim() || a.full_name,
+              phone: data.phone?.trim() ?? a.phone,
+              is_active: data.is_active ?? a.is_active,
+              passwordHash: data.password ? btoa(data.password) : a.passwordHash,
+              updated_at: now,
+            }
+          : a
+      );
+    } else {
+      if (!data.password || data.password.length < 6) {
+        return { success: false, message: 'Kata sandi minimal 6 karakter untuk membuat akun baru.' };
+      }
+      const newParentAccount: UserAccount = {
+        id: generateUUID(),
+        email: cleanEmail,
+        full_name: data.full_name?.trim() || parentRecord?.full_name || 'Orang Tua / Wali',
+        role: 'parent',
+        phone: data.phone?.trim() || parentRecord?.whatsapp_number || '',
+        linked_parent_id: data.parent_id,
+        is_active: data.is_active ?? true,
+        created_at: now,
+        updated_at: now,
+        passwordHash: btoa(data.password),
+      };
+      this.accounts = [newParentAccount, ...this.accounts];
+    }
+
+    // Keep Parent record email in sync
+    this.parents = this.parents.map((p) =>
+      p.id === data.parent_id ? { ...p, email: cleanEmail, updated_at: now } : p
+    );
+    this.students = this.students.map((s) => {
+      if (s.parent?.id === data.parent_id || s.parent_link?.parent_id === data.parent_id) {
+        return {
+          ...s,
+          parent: s.parent ? { ...s.parent, email: cleanEmail } : s.parent,
+          parent_link: s.parent_link?.parent
+            ? { ...s.parent_link, parent: { ...s.parent_link.parent, email: cleanEmail } }
+            : s.parent_link,
+        };
+      }
+      return s;
+    });
+
+    this.saveData(STORAGE_KEYS.ACCOUNTS, this.accounts);
+    this.saveData(STORAGE_KEYS.PARENTS, this.parents);
+    this.saveData(STORAGE_KEYS.STUDENTS, this.students);
+    this.logAudit(existingForParent ? 'UPDATE_PARENT_ACCOUNT' : 'CREATE_PARENT_ACCOUNT', 'profile', data.parent_id, {
+      email: cleanEmail,
+    });
+    this.notify();
+    return {
+      success: true,
+      message: existingForParent
+        ? 'Akun portal orang tua berhasil diperbarui.'
+        : 'Akun portal orang tua berhasil dibuat dan siap digunakan login.',
+    };
+  }
+
+  toggleParentAccountActive(parentId: string): { success: boolean; message: string } {
+    if (this.currentUser?.role !== 'tutor' && this.currentUser?.role !== 'admin') {
+      return { success: false, message: 'Akses ditolak.' };
+    }
+    const existing = this.accounts.find((a) => a.role === 'parent' && a.linked_parent_id === parentId);
+    if (!existing) {
+      return { success: false, message: 'Akun portal orang tua belum dibuat.' };
+    }
+    const nextState = !existing.is_active;
+    this.accounts = this.accounts.map((a) =>
+      a.id === existing.id ? { ...a, is_active: nextState, updated_at: new Date().toISOString() } : a
+    );
+    this.saveData(STORAGE_KEYS.ACCOUNTS, this.accounts);
+    this.logAudit(nextState ? 'ACTIVATE_PARENT_ACCOUNT' : 'DEACTIVATE_PARENT_ACCOUNT', 'profile', existing.id);
+    this.notify();
+    return {
+      success: true,
+      message: `Akun orang tua berhasil ${nextState ? 'diaktifkan' : 'dinonaktifkan'}.`,
+    };
+  }
+
+  // PARENT PORTAL QUERIES (Strictly scoped to linked children & finalized evaluations)
+  getParentChildren(): Student[] {
+    if (this.currentUser?.role !== 'parent') return [];
+    const linkedParentId = this.currentUser.linked_parent_id;
+    const parentEmail = this.currentUser.email.toLowerCase();
+
+    return this.students
+      .filter((s) => {
+        if (linkedParentId && (s.parent?.id === linkedParentId || s.parent_link?.parent_id === linkedParentId)) {
+          return true;
+        }
+        return s.parent?.email?.toLowerCase() === parentEmail;
+      })
+      .map((s) => {
+        const tutorAcc = this.accounts.find((a) => a.id === s.tutor_id);
+        const tutorProfile = tutorAcc
+          ? (({ passwordHash, ...rest }) => rest)(tutorAcc)
+          : undefined;
+        return { ...s, tutor: tutorProfile };
+      });
+  }
+
+  getParentFinalizedSessions(studentId?: string): LearningSession[] {
+    if (this.currentUser?.role !== 'parent') return [];
+    const childIds = new Set(this.getParentChildren().map((c) => c.id));
+    if (studentId && !childIds.has(studentId)) return [];
+
+    return this.sessions
+      .filter((ses) => {
+        if (ses.status !== 'finalized') return false;
+        if (studentId) return ses.student_id === studentId;
+        return childIds.has(ses.student_id);
+      })
+      .map((ses) => ({
+        ...ses,
+        student: this.students.find((s) => s.id === ses.student_id),
+      }))
+      .sort((a, b) => new Date(b.session_date).getTime() - new Date(a.session_date).getTime());
+  }
+
+  getParentReports(studentId?: string): LearningReport[] {
+    if (this.currentUser?.role !== 'parent') return [];
+    const childIds = new Set(this.getParentChildren().map((c) => c.id));
+    if (studentId && !childIds.has(studentId)) return [];
+
+    return this.reports
+      .filter((rep) => {
+        if (rep.status === 'draft') return false;
+        if (studentId) return rep.student_id === studentId;
+        return childIds.has(rep.student_id);
+      })
+      .map((r) => ({
+        ...r,
+        student: this.students.find((s) => s.id === r.student_id),
+      }))
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  }
+
+  getParentSchedules(studentId?: string): Schedule[] {
+    if (this.currentUser?.role !== 'parent') return [];
+    const childIds = new Set(this.getParentChildren().map((c) => c.id));
+    if (studentId && !childIds.has(studentId)) return [];
+
+    return this.schedules
+      .filter((sch) => (studentId ? sch.student_id === studentId : childIds.has(sch.student_id)))
+      .map((sch) => {
+        const tutorAcc = this.accounts.find((a) => a.id === sch.tutor_id);
+        const tutorProfile = tutorAcc ? (({ passwordHash, ...rest }) => rest)(tutorAcc) : undefined;
+        return {
+          ...sch,
+          student: this.students.find((s) => s.id === sch.student_id),
+          program: this.programs.find((p) => p.id === sch.program_id),
+          tutor: tutorProfile,
+        };
+      })
+      .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
+  }
+
+  getParentAttendances(studentId?: string): Attendance[] {
+    if (this.currentUser?.role !== 'parent') return [];
+    const childIds = new Set(this.getParentChildren().map((c) => c.id));
+    if (studentId && !childIds.has(studentId)) return [];
+
+    return this.attendances.filter((a) =>
+      studentId ? a.student_id === studentId : childIds.has(a.student_id)
+    );
+  }
+
+  // RESCHEDULE REQUESTS (Parent requests -> Tutor approves/rejects)
+  requestScheduleReschedule(
+    scheduleId: string,
+    data: { proposed_start_at: string; proposed_end_at: string; reason: string }
+  ): { success: boolean; message: string } {
+    if (this.currentUser?.role !== 'parent') {
+      return { success: false, message: 'Hanya orang tua/wali yang dapat mengajukan reschedule.' };
+    }
+    const childIds = new Set(this.getParentChildren().map((c) => c.id));
+    const schedule = this.schedules.find((s) => s.id === scheduleId && childIds.has(s.student_id));
+    if (!schedule) {
+      return { success: false, message: 'Jadwal tidak ditemukan.' };
+    }
+    if (schedule.status === 'completed' || schedule.status === 'cancelled') {
+      return { success: false, message: 'Jadwal yang sudah selesai atau dibatalkan tidak dapat di-reschedule.' };
+    }
+    if (!data.reason.trim()) {
+      return { success: false, message: 'Mohon isi alasan pengajuan perubahan jadwal.' };
+    }
+    if (new Date(data.proposed_end_at).getTime() <= new Date(data.proposed_start_at).getTime()) {
+      return { success: false, message: 'Jam selesai baru harus lebih besar dari jam mulai.' };
+    }
+
+    const request = {
+      id: generateUUID(),
+      requested_by_id: this.currentUser.id,
+      requested_by_name: this.currentUser.full_name,
+      proposed_start_at: data.proposed_start_at,
+      proposed_end_at: data.proposed_end_at,
+      reason: data.reason.trim(),
+      status: 'pending' as const,
+      requested_at: new Date().toISOString(),
+    };
+
+    this.schedules = this.schedules.map((s) =>
+      s.id === scheduleId ? { ...s, reschedule_request: request } : s
+    );
+    this.saveData(STORAGE_KEYS.SCHEDULES, this.schedules);
+    this.logAudit('REQUEST_RESCHEDULE', 'schedule', scheduleId, {
+      proposed_start_at: data.proposed_start_at,
+      reason: request.reason,
+    });
+    this.notify();
+    return { success: true, message: 'Pengajuan reschedule berhasil dikirim ke tutor.' };
+  }
+
+  respondRescheduleRequest(
+    scheduleId: string,
+    decision: 'approved' | 'rejected',
+    tutorResponse?: string
+  ): { success: boolean; message: string } {
+    if (this.currentUser?.role !== 'tutor') {
+      return { success: false, message: 'Hanya tutor yang dapat merespons pengajuan reschedule.' };
+    }
+    const schedule = this.schedules.find((s) => s.id === scheduleId && s.tutor_id === this.currentUser?.id);
+    if (!schedule || !schedule.reschedule_request) {
+      return { success: false, message: 'Pengajuan reschedule tidak ditemukan.' };
+    }
+
+    const now = new Date().toISOString();
+    const req = schedule.reschedule_request;
+
+    this.schedules = this.schedules.map((s) => {
+      if (s.id !== scheduleId) return s;
+      return {
+        ...s,
+        start_at: decision === 'approved' ? req.proposed_start_at : s.start_at,
+        end_at: decision === 'approved' ? req.proposed_end_at : s.end_at,
+        status: decision === 'approved' ? 'rescheduled' : s.status,
+        reschedule_request: {
+          ...req,
+          status: decision,
+          tutor_response: tutorResponse?.trim() || undefined,
+          responded_at: now,
+        },
+      };
+    });
+
+    this.saveData(STORAGE_KEYS.SCHEDULES, this.schedules);
+    this.logAudit('RESPOND_RESCHEDULE', 'schedule', scheduleId, { decision, tutorResponse });
+    this.notify();
+    return {
+      success: true,
+      message:
+        decision === 'approved'
+          ? 'Reschedule disetujui. Jadwal pertemuan otomatis diperbarui.'
+          : 'Pengajuan reschedule ditolak.',
+    };
+  }
+
+  // TUTOR AVAILABILITY SLOTS
+  getTutorAvailability(tutorId?: string, includeInactive = false): TutorAvailabilitySlot[] {
+    const targetTutorId = tutorId || (this.currentUser?.role === 'tutor' ? this.currentUser.id : undefined);
+    if (!targetTutorId) return [];
+    return this.tutorAvailability
+      .filter((slot) => slot.tutor_id === targetTutorId && (includeInactive || slot.is_active))
+      .sort((a, b) => {
+        if (a.day_of_week !== b.day_of_week) return a.day_of_week - b.day_of_week;
+        return a.start_time.localeCompare(b.start_time);
+      });
+  }
+
+  saveTutorAvailabilitySlot(data: {
+    id?: string;
+    day_of_week: 0 | 1 | 2 | 3 | 4 | 5 | 6;
+    start_time: string;
+    end_time: string;
+    note?: string;
+    is_active?: boolean;
+  }): { success: boolean; message: string } {
+    if (this.currentUser?.role !== 'tutor') {
+      return { success: false, message: 'Hanya tutor yang dapat mengatur kesediaan jadwal.' };
+    }
+    if (!data.start_time || !data.end_time || data.end_time <= data.start_time) {
+      return { success: false, message: 'Jam selesai harus lebih besar dari jam mulai.' };
+    }
+
+    const now = new Date().toISOString();
+    if (data.id) {
+      this.tutorAvailability = this.tutorAvailability.map((slot) =>
+        slot.id === data.id && slot.tutor_id === this.currentUser?.id
+          ? {
+              ...slot,
+              day_of_week: data.day_of_week,
+              start_time: data.start_time,
+              end_time: data.end_time,
+              note: data.note?.trim() || undefined,
+              is_active: data.is_active ?? slot.is_active,
+              updated_at: now,
+            }
+          : slot
+      );
+    } else {
+      const newSlot: TutorAvailabilitySlot = {
+        id: generateUUID(),
+        tutor_id: this.currentUser.id,
+        day_of_week: data.day_of_week,
+        start_time: data.start_time,
+        end_time: data.end_time,
+        note: data.note?.trim() || undefined,
+        is_active: data.is_active ?? true,
+        updated_at: now,
+      };
+      this.tutorAvailability = [...this.tutorAvailability, newSlot];
+    }
+
+    this.saveData(STORAGE_KEYS.TUTOR_AVAILABILITY, this.tutorAvailability);
+    this.logAudit('SAVE_TUTOR_AVAILABILITY', 'tutor_availability', data.id, {
+      day_of_week: data.day_of_week,
+      start_time: data.start_time,
+      end_time: data.end_time,
+    });
+    this.notify();
+    return { success: true, message: 'Slot kesediaan jadwal tutor berhasil disimpan.' };
+  }
+
+  deleteTutorAvailabilitySlot(id: string): { success: boolean; message: string } {
+    if (this.currentUser?.role !== 'tutor') {
+      return { success: false, message: 'Akses ditolak.' };
+    }
+    this.tutorAvailability = this.tutorAvailability.filter(
+      (slot) => !(slot.id === id && slot.tutor_id === this.currentUser?.id)
+    );
+    this.saveData(STORAGE_KEYS.TUTOR_AVAILABILITY, this.tutorAvailability);
+    this.logAudit('DELETE_TUTOR_AVAILABILITY', 'tutor_availability', id);
+    this.notify();
+    return { success: true, message: 'Slot kesediaan jadwal dihapus.' };
   }
 }
 

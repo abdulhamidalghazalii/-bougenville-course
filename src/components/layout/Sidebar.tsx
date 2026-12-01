@@ -19,6 +19,7 @@ export const Sidebar: React.FC = () => {
   const store = useAppStore();
   const currentUser = store.currentUser;
   const isAdmin = currentUser?.role === 'admin';
+  const isParent = currentUser?.role === 'parent';
 
   // Navigation Items
   const tutorNavItems = [
@@ -37,21 +38,36 @@ export const Sidebar: React.FC = () => {
     { to: '/admin/audit', label: 'Log Aktivitas Akun', icon: History },
   ];
 
-  const navItems = isAdmin ? adminNavItems : tutorNavItems;
+  const parentNavItems = [
+    { to: '/parent', label: 'Ringkasan Anak', icon: LayoutDashboard, end: true },
+    { to: '/parent/sessions', label: 'Laporan Pertemuan', icon: BookOpenCheck },
+    { to: '/parent/schedules', label: 'Jadwal & Reschedule', icon: CalendarDays },
+    { to: '/parent/availability', label: 'Kesediaan Tutor', icon: Target },
+  ];
+
+  const navItems = isAdmin ? adminNavItems : isParent ? parentNavItems : tutorNavItems;
 
   return (
     <aside className="hidden md:flex flex-col w-64 bg-white border-r border-slateGray-200 min-h-[calc(100vh-4rem)] p-4">
       {/* Role Notice Card */}
-      <div className={`p-3 rounded-lg mb-4 border ${isAdmin ? 'bg-slateGray-100 border-slateGray-200 text-slateGray-800' : 'bg-slateGray-50 border-slateGray-200 text-navyInk-800'}`}>
+      <div className={`p-3 rounded-lg mb-4 border ${isAdmin ? 'bg-slateGray-100 border-slateGray-200 text-slateGray-800' : isParent ? 'bg-sageGreen/30 border-sageGreen-300 text-navyInk-800' : 'bg-slateGray-50 border-slateGray-200 text-navyInk-800'}`}>
         <div className="flex items-center gap-2">
-          {isAdmin ? <ShieldCheck className="w-4 h-4 text-slateGray-600 shrink-0" /> : <Sparkles className="w-4 h-4 text-navyInk-600 shrink-0" />}
+          {isAdmin ? (
+            <ShieldCheck className="w-4 h-4 text-slateGray-600 shrink-0" />
+          ) : isParent ? (
+            <Users className="w-4 h-4 text-deepSage shrink-0" />
+          ) : (
+            <Sparkles className="w-4 h-4 text-navyInk-600 shrink-0" />
+          )}
           <span className="text-xs font-bold uppercase tracking-wider text-navyInk-800">
-            {isAdmin ? 'Portal Admin' : 'Portal Tutor'}
+            {isAdmin ? 'Portal Admin' : isParent ? 'Portal Orang Tua' : 'Portal Tutor'}
           </span>
         </div>
         <p className="text-[11px] mt-1 text-slateGray-500 line-clamp-2">
           {isAdmin
             ? 'Pengelolaan kredensial akun tutor dan hak akses sistem.'
+            : isParent
+            ? 'Pantau perkembangan calistung, laporan pertemuan, dan jadwal les anak.'
             : 'Pengelolaan operasional les & evaluasi calistung anak.'}
         </p>
       </div>

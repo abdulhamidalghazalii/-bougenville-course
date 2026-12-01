@@ -42,6 +42,8 @@ export const LoginPage: React.FC = () => {
     if (res.success && res.user) {
       if (res.user.role === 'admin') {
         navigate('/admin');
+      } else if (res.user.role === 'parent') {
+        navigate('/parent');
       } else {
         navigate('/tutor');
       }
