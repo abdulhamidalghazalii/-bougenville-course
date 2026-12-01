@@ -33,6 +33,28 @@ export interface UserAccount extends Profile {
 
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error' | 'offline';
 
+// ponytail: RFC 4122 v4 UUID generator with non-HTTPS fallback; existing legacy prefix IDs remain valid in syafa_store
+export function generateUUID(): string {
+  if (typeof crypto !== 'undefined') {
+    if (typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    if (typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0'));
+      return `${hex.slice(0, 4).join('')}-${hex.slice(4, 6).join('')}-${hex.slice(6, 8).join('')}-${hex.slice(8, 10).join('')}-${hex.slice(10, 16).join('')}`;
+    }
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
 const DEFAULT_ACCOUNT_IDS = new Set([
   'usr-admin-default',
   'usr-admin-alt',
@@ -425,7 +447,7 @@ class AppStore {
     }
 
     const newAdmin: UserAccount = {
-      id: 'usr-admin-' + Date.now(),
+      id: generateUUID(),
       email: data.email.trim().toLowerCase(),
       full_name: data.full_name.trim(),
       role: 'admin',
@@ -488,7 +510,7 @@ class AppStore {
   // AUDIT LOG
   logAudit(action: string, entity_type: string, entity_id?: string, details?: Record<string, any>) {
     const entry: AuditLog = {
-      id: 'aud-' + Date.now(),
+      id: generateUUID(),
       actor_id: this.currentUser?.id,
       actor_name: this.currentUser?.full_name || 'System',
       action,
@@ -520,7 +542,7 @@ class AppStore {
     }
 
     const newTutor: UserAccount = {
-      id: 'usr-tutor-' + Date.now(),
+      id: generateUUID(),
       email: cleanEmail,
       full_name: data.full_name.trim(),
       role: 'tutor',
@@ -693,8 +715,8 @@ class AppStore {
     parent_relationship: 'Ayah' | 'Ibu' | 'Wali';
   }): Student {
     const currentTutorId = this.currentUser?.id || 'usr-default';
-    const newParentId = 'par-' + Date.now();
-    const newStudentId = 'stu-' + Date.now();
+    const newParentId = generateUUID();
+    const newStudentId = generateUUID();
     const studentCode = `SYF-${new Date().getFullYear()}-${String(this.students.length + 1).padStart(3, '0')}`;
 
     const newParent: Parent = {
@@ -720,7 +742,7 @@ class AppStore {
       updated_at: new Date().toISOString(),
       parent: newParent,
       parent_link: {
-        id: 'spl-' + Date.now(),
+        id: generateUUID(),
         student_id: newStudentId,
         parent_id: newParentId,
         relationship: data.parent_relationship,
@@ -796,7 +818,7 @@ class AppStore {
     }
 
     const updatedParent: Parent = {
-      id: parentId || 'par-' + Date.now(),
+      id: parentId || generateUUID(),
       tutor_id: currentTutorId || 'usr-default',
       full_name: data.parent_name.trim(),
       whatsapp_number: data.parent_whatsapp.trim(),
@@ -822,7 +844,7 @@ class AppStore {
                 parent: updatedParent,
               }
             : {
-                id: 'spl-' + Date.now(),
+                id: generateUUID(),
                 student_id: s.id,
                 parent_id: updatedParent.id,
                 relationship: data.parent_relationship,
@@ -919,7 +941,7 @@ class AppStore {
   }): Schedule {
     const currentTutorId = this.currentUser?.id || 'usr-default';
     const newSchedule: Schedule = {
-      id: 'sch-' + Date.now(),
+      id: generateUUID(),
       tutor_id: currentTutorId,
       student_id: data.student_id,
       program_id: data.program_id,
@@ -955,7 +977,7 @@ class AppStore {
   }): Attendance {
     const currentTutorId = this.currentUser?.id || 'usr-default';
     const newAtt: Attendance = {
-      id: 'att-' + Date.now(),
+      id: generateUUID(),
       schedule_id: data.schedule_id,
       student_id: data.student_id,
       tutor_id: currentTutorId,
@@ -1012,7 +1034,7 @@ class AppStore {
     if (isNew) {
       saved = {
         ...sessionData,
-        id: 'ses-' + Date.now(),
+        id: generateUUID(),
         tutor_id: currentTutorId,
         created_at: now,
         updated_at: now,
@@ -1059,7 +1081,7 @@ class AppStore {
     const now = new Date().toISOString();
     const newReport: LearningReport = {
       ...report,
-      id: 'rep-' + Date.now(),
+      id: generateUUID(),
       tutor_id: currentTutorId,
       created_at: now,
       updated_at: now,
@@ -1080,7 +1102,7 @@ class AppStore {
       if (r.id === report_id) {
         const logs = r.delivery_logs || [];
         const newLog = {
-          id: 'log-' + Date.now(),
+          id: generateUUID(),
           report_id,
           tutor_id: currentTutorId,
           channel,

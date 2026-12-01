@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useAppStore } from '../../lib/store';
+import { useAppStore, generateUUID } from '../../lib/store';
 import {
   LearningSession,
   AssessmentLevel,
@@ -175,8 +175,8 @@ export const MonitoringSessionsPage: React.FC = () => {
     }
 
     const assessments: StudentAssessment[] = Object.entries(assessmentState).map(
-      ([indId, val], idx) => ({
-        id: `asm-${Date.now()}-${idx}`,
+      ([indId, val]) => ({
+        id: generateUUID(),
         session_id: editingSessionId || '',
         student_id: studentId,
         indicator_id: indId,

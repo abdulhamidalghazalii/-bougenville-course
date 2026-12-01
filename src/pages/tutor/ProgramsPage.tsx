@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useAppStore } from '../../lib/store';
+import { useAppStore, generateUUID } from '../../lib/store';
 import { Card } from '../../components/ui/Card';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
@@ -23,7 +23,7 @@ export const ProgramsPage: React.FC = () => {
     if (!progName.trim() || !progLevel.trim()) return;
 
     const newProg = {
-      id: 'prg-' + Date.now(),
+      id: generateUUID(),
       name: progName.trim(),
       education_level: progLevel.trim(),
       description: progDesc.trim(),
