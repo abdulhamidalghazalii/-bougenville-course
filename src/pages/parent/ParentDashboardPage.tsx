@@ -81,7 +81,7 @@ export const ParentDashboardPage: React.FC = () => {
     );
     const startDate = new Date(rep.period_start);
     const monthName = startDate.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
-    generateMonthlyReportPdf({
+    const doc = generateMonthlyReportPdf({
       student: activeChild,
       tutorName: activeChild.tutor?.full_name || 'Tutor Bougenville Course',
       monthName,
@@ -98,6 +98,9 @@ export const ParentDashboardPage: React.FC = () => {
       tutorSignatureUrl: store.getTutorSignature(activeChild.tutor_id),
       stampImageUrl: store.getCourseStamp(),
     });
+    const cleanName = activeChild.full_name.replace(/\s+/g, '_');
+    const cleanMonth = monthName.replace(/\s+/g, '_');
+    doc.save(`Rapor_Bulanan_BougenvilleCourse_${cleanName}_${cleanMonth}.pdf`);
   };
 
   if (children.length === 0) {
